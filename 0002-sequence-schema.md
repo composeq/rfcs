@@ -1,14 +1,14 @@
-# RFC NNNN: Arrow schema for nucleotide sequence records (FASTA/FASTQ)
+---
+rfc: 2
+authors: [Nezar Abdennur]
+status: Draft
+type: Schema
+created: 2026-10-07
+discussion: null
+supersedes: null
+---
 
-|                |                               |
-| -------------- | ----------------------------- |
-| **RFC**        | NNNN (assigned on acceptance) |
-| **Authors**    | Nezar Abdennur                |
-| **Status**     | Draft                         |
-| **Type**       | Schema                        |
-| **Created**    | 2026-10-07                    |
-| **Discussion** | TBD                           |
-| **Supersedes** | —                             |
+# RFC 0002: Arrow schema for nucleotide sequence records (FASTA/FASTQ)
 
 ## Summary
 

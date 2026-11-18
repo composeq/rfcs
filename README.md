@@ -1,0 +1,27 @@
+# CompoSeq RFCs
+
+Proposals that change what a CompoSeq schema, kernel or query means. The
+process is described in [GOVERNANCE.md §5](../org/GOVERNANCE.md#5-the-rfc-process).
+New RFCs start from [0000-template.md](0000-template.md).
+
+The first series is numbered in reading order: each RFC can cite the ones
+before it. Numbers are assigned when an RFC is drafted, not when it is
+accepted.
+
+| RFC | Title | Type | Status |
+| --- | --- | --- | --- |
+| [0001](0001-conventions.md) | Conventions shared by CompoSeq schemas | Schema | Draft |
+| [0002](0002-sequence-schema.md) | Arrow schema for nucleotide sequence records (FASTA/FASTQ) | Schema | Draft |
+| [0003](0003-interval-schema.md) | Arrow schema for genomic intervals (BED-like records) | Schema | Draft |
+| [0004](0004-signal-schema.md) | Arrow schemas for genomic signal (bigWig/bedGraph-like tracks) | Schema | Draft |
+| [0005](0005-variant-schema.md) | Arrow schema for variant calls (VCF/BCF) | Schema | Draft |
+| [0006](0006-alignment-schema.md) | Arrow schema for sequence alignments (SAM/BAM/CRAM) | Schema | Draft |
+| [0007](0007-feature-annotation-schema.md) | Arrow schema for feature annotations (GFF3/GTF) | Schema | Draft |
+| [0008](0008-slicing.md) | Slicing sequence and signal at many intervals | Kernel semantics | Draft |
+| [0009](0009-rasterization.md) | Rasterizing intervals onto positions and bins | Kernel semantics | Draft |
+
+RFCs 0003–0009 are rough first drafts (2026-11-18): each makes a concrete
+call on every open choice and lists the calls it is least sure of under
+"Unresolved questions". Decisions in one draft that another depends on
+(RFC 0004's summary struct and out-of-bounds fill, RFC 0008's query echo) have
+been reconciled; the rest has not been reviewed.

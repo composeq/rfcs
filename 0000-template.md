@@ -1,14 +1,14 @@
-# RFC NNNN: Title
+---
+rfc: null              # assigned when drafted; an integer, e.g. 12 (the filename is zero-padded)
+authors: [Name (affiliation)]
+status: Draft          # Draft | Review | Accepted | Rejected | Postponed | Implemented
+type: Schema           # Schema | Kernel semantics | GIQL | Process
+created: YYYY-MM-DD
+discussion: null       # link to the PR or discussion thread
+supersedes: null
+---
 
-|                |                                                                |
-| -------------- | -------------------------------------------------------------- |
-| **RFC**        | NNNN (assigned on acceptance)                                  |
-| **Authors**    | Name (affiliation)                                             |
-| **Status**     | Draft · Review · Accepted · Rejected · Postponed · Implemented |
-| **Type**       | Schema · Kernel semantics · GIQL · Process                     |
-| **Created**    | YYYY-MM-DD                                                     |
-| **Discussion** | link to PR / discussion thread                                 |
-| **Supersedes** | —                                                              |
+# RFC NNNN: Title
 
 <!--
 Keep it short. An RFC is needed when a change would make two projects
