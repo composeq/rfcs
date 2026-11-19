@@ -12,7 +12,7 @@ supersedes: null
 
 ## Summary
 
-Define three Arrow schemas for quantitative signal along a reference sequence,
+Define four Arrow schemas for quantitative signal along a reference sequence,
 and the relations between them. **Interval form** (`chrom, start, end, value`,
 bedGraph semantics) is the canonical interchange form: it is what bigWig,
 bedGraph and wiggle files decode to, and what every source reader emits. An
@@ -26,7 +26,8 @@ the first pair with a statistic in place of a value. It defines no
 statistics of its own: the UCSC zoom-level aggregate, the two means and the
 merge identity that makes a summary an aggregate state are RFC 0009's, and a
 summary table names what RFC 0009 defines. All the complexity of
-summarization lives outside the dense form, which has none. The contract is the Arrow stream; storage is out of scope.
+summarization lives outside the dense form, which has none. The contract is
+the Arrow stream; storage is out of scope.
 
 ## Motivation
 
@@ -84,7 +85,7 @@ except where this RFC states an identity that a conformance test checks.
 
 Coordinates follow 0001 rules 3–5: 0-based half-open, labeled per column with
 `composeq:base`. Position types follow 0001 rule 7, `chrom` follows rule 8,
-metadata follows rules 20–22.
+metadata follows rules 23–25.
 
 ### Interval form
 
@@ -109,16 +110,16 @@ metadata follows rules 20–22.
    semantics ("positions not specified do not have data"). Producers MUST NOT
    emit rows for uncovered bases, and in particular MUST NOT invent rows with
    value 0 to fill gaps. A row with value 0 that the source contains (mosdepth,
-   `genomecov -bga`) is a measurement and MUST be kept (0001 rule 18).
+   `genomecov -bga`) is a measurement and MUST be kept (0001 rule 21).
 
 4. **NaN.** A row whose value is NaN in the source is emitted with a NaN value.
    It is data, and it is distinct from no data. `value` MUST NOT be null: a row
    with no value would mean no data, which the absent row already says.
 
 5. **Pass-through.** Producers MUST NOT merge adjacent rows of equal value,
-   split rows, or reorder them (0001 rule 18): rows come out as the source has
+   split rows, or reorder them (0001 rule 21): rows come out as the source has
    them. Whether rows are sorted, and whether they are disjoint, are facts
-   about the source (0001 rule 22). bigWig guarantees both and text bedGraph
+   about the source (0001 rule 25). bigWig guarantees both and text bedGraph
    guarantees neither, so a consumer MUST NOT assume that `value` is a
    function of position; one that needs sorted or disjoint runs sorts or
    disjoins them itself.
@@ -145,7 +146,7 @@ metadata follows rules 20–22.
 8. **Physical types.** `start` and `end` SHOULD be `Int64` (0001 rule 7). A
    bigWig producer SHOULD emit `chrom` as a dictionary over the chromosome tree
    in file order (0001 rule 8) and SHOULD set `composeq:contigs` from the same
-   tree (0001 rule 21). Producers SHOULD flag all four columns non-nullable.
+   tree (0001 rule 24). Producers SHOULD flag all four columns non-nullable.
    Consumers MUST NOT reject a stream only because a column is flagged nullable.
 
 ### Dense window form
@@ -167,7 +168,7 @@ metadata follows rules 20–22.
     lengths happen to agree, and a consumer MAY convert either way when the
     lengths allow. A producer that answers windows of differing length MUST
     use the ragged shape or report an error; it MUST NOT clip or pad windows
-    to make them agree (rule 11 pads only past the contig end). The fixed
+    to make them agree (rule 11 pads only outside the contig). The fixed
     shape is the one meant for tensor hand-off (RFC 0008); the ragged shape
     hands off as one flat values buffer plus offsets. This form is base
     resolution only; a window whose elements summarize more than one base is
@@ -175,9 +176,9 @@ metadata follows rules 20–22.
 
 10. **Elements.** Element *i* is the value at base `start + i`: the value of
     the interval row that covers the base, or null if no row covers it.
-    - A null element means no data, and nothing else (0001 rule 11). A zero
+    - A null element means no data, and nothing else (0001 rule 14). A zero
       element means a value of 0. A NaN element means a value of NaN.
-    - `values` is a column meant for tensor hand-off, so 0001 rule 13 applies:
+    - `values` is a column meant for tensor hand-off, so 0001 rule 16 applies:
       producers MUST set `composeq:fill` on the `values` field and MUST write
       the fill under every null element.
 
@@ -186,10 +187,10 @@ metadata follows rules 20–22.
     `[0, length)` are a third state: they are null, and the producer MUST
     write the value of the field metadata key `composeq:fill_oob` under them
     instead of `composeq:fill`. This RFC defines `composeq:fill_oob`; it is
-    one of the five keys of 0001 rule 21, which lists this RFC as its source,
+    one of the five keys of 0001 rule 24, which lists this RFC as its source,
     and like `composeq:fill` its absence means that no out-of-bounds fill is
     guaranteed. A producer that emits any out-of-bounds element MUST set both
-    keys and MUST set `composeq:contigs` (0001 rule 21), so that a consumer can
+    keys and MUST set `composeq:contigs` (0001 rule 24), so that a consumer can
     recover which null elements are out of bounds from the window coordinates.
     The two fills MAY be equal. A producer MAY instead refuse out-of-bounds
     windows with an error; it MUST NOT clip the window silently, because the
@@ -223,26 +224,26 @@ metadata follows rules 20–22.
     A producer that emits a statistic RFC 0009 defines MUST use its name and
     definition. A producer MAY emit a statistic no RFC defines, under a name
     that does not collide with one that is, and SHOULD document it out of
-    band (0001 rule 22).
+    band (0001 rule 25).
 
 14. **Rows.** Each statistic column holds one scalar per row, the
     statistic over `[start, end)`. A statistic that is undefined for the row
     (no base in the extent has data, for a statistic that divides by covered
-    bases) is null (0001 rule 11); a statistic that is defined on no data (a
+    bases) is null (0001 rule 14); a statistic that is defined on no data (a
     count, a sum) holds its value for no data, which is 0. Which case a
     statistic is in follows from its definition, not from this RFC.
 
 15. **Mapping from bigWig zoom levels.** A zoom record `(chromId, start, end,
     validCount, minVal, maxVal, sumData, sumSquares)` maps to one row of the
-    table form whose statistic columns are the UCSC summary as RFC 0009
+    summary form whose statistic columns are the UCSC summary as RFC 0009
     defines it: `bases_covered = validCount`, `min`, `max`, `sum`,
     `sum_squares`, the sums widened to `Float64` (0001 rule 10) because the
     file stores them as 32-bit floats. Rows are passed through unchanged
-    (0001 rule 18), including their extents, which the format does not
+    (0001 rule 21), including their extents, which the format does not
     require to align to the zoom level's reduction size (TBD). Rows with
     `validCount = 0` are absent from the file; a producer MUST NOT invent
     them. Which zoom level a table came from, and that level's reduction size
-    in bases, are facts about the source (0001 rule 22): a producer SHOULD
+    in bases, are facts about the source (0001 rule 25): a producer SHOULD
     expose them out of band. A consumer reads the rows correctly without
     knowing the level, since each row carries its own extent.
 
@@ -264,7 +265,7 @@ metadata follows rules 20–22.
     data (rule 14). *L* is the producer's choice per row, so fixed-width
     binning (*L* follows the window) and rescaling windows to a common *L*
     (deepTools' `scale-regions`; the width follows the window) are the same
-    form; what the width was is a fact about the producer (0001 rule 22), and
+    form; what the width was is a fact about the producer (0001 rule 25), and
     element *i*'s extent is `start + i·(end − start)/L` to
     `start + (i+1)·(end − start)/L` from the row alone. The name `values` is
     reserved for the dense window form; this form MUST NOT use it.
@@ -285,7 +286,8 @@ metadata follows rules 20–22.
       single-track table without its locus columns; or **column-major**, one
       struct per value or statistic column whose fields are the tracks. The
       two hold the same leaf arrays and convert without copying; for the
-      dense window form, whose only column is `values`, they coincide. This
+      dense window form, whose only column is `values`, they differ only in
+      whether `values` or the track name is the outer struct. This
       is the natural layout for the dense forms, whose rows are windows, and
       for a summary of several tracks over the same regions.
 
@@ -295,25 +297,25 @@ metadata follows rules 20–22.
     carries its own `composeq:fill`.
 
 18. **Track identity.** A track's name lives in the `track` column or the
-    struct field names and nowhere else (0001 rule 20); there is no metadata
+    struct field names and nowhere else (0001 rule 23); there is no metadata
     key listing the tracks. Facts about a track beyond its name (its source
-    file, units, a description) are out of band (0001 rule 22): a producer
+    file, units, a description) are out of band (0001 rule 25): a producer
     SHOULD expose them through a side channel keyed by track name, in a shape
     not specified here (TBD).
 
 ### Metadata
 
-19. Producers SHOULD set `composeq:schema` (0001 rule 21) to the value in the
+19. Producers SHOULD set `composeq:schema` (0001 rule 24) to the value in the
     Scope table; the four names distinguish the forms, and there is no
     separate key for the form. The only metadata key this RFC defines is
-    `composeq:fill_oob` (rule 11), which 0001 rule 21 lists among its five
+    `composeq:fill_oob` (rule 11), which 0001 rule 24 lists among its five
     keys. `composeq:base`, `composeq:fill` and `composeq:contigs` are used as
     RFC 0001 defines them. Everything else a consumer needs is in the data
-    (0001 rule 20): the slice extents in `start`, `end` and *L* (rule 16),
+    (0001 rule 23): the slice extents in `start`, `end` and *L* (rule 16),
     the statistic in the column name or struct (rule 13), track names in the
     `track` column or struct field names (rule 18). Track descriptions,
     zoom-level provenance and whether a source's runs are disjoint are out of
-    band (0001 rule 22; rules 5, 15, 18). This RFC defines no other
+    band (0001 rule 25; rules 5, 15, 18). This RFC defines no other
     `composeq:` key.
 
 ## Rationale and alternatives
@@ -330,7 +332,7 @@ surveyed produces or consumes such rows.
 reader cannot recover the distinction once zeros are written. The alternative,
 densifying to 0 as rtracklayer, pyrle and D4 do, moves a modeling choice into
 the reader. Requiring producers to keep explicit zero rows (rule 3) costs
-nothing and follows 0001 rule 18.
+nothing and follows 0001 rule 21.
 
 **One logical type for integer and float values.** The alternative, a separate
 "count" logical type, would force a schema change when a pipeline normalizes
@@ -361,7 +363,7 @@ producer.
 
 **Null, not NaN, for no data in dense form.** Tensor loaders use NaN or 0, but
 either collides with a real value: bigWig can store NaN, and 0 is the most
-common measurement. Null with a declared fill (0001 rule 13) keeps the meaning
+common measurement. Null with a declared fill (0001 rule 16) keeps the meaning
 narrow and still exports to DLPack without a copy. The cost, that the fill is
 guaranteed only for producer output, is accepted there.
 
@@ -413,7 +415,7 @@ tensor could not, and a loader that wants a tensor stacks the struct's fields
 **No bin table of its own.** An earlier draft had a fourth schema, a table of
 uniform bins, and a rule making a value column beside it a "bin-aligned"
 track. Both were restatements: the bins are an interval table under a tiling
-constraint, now RFC 0003 rule 25, and a value column beside them is the
+constraint, now RFC 0003 rule 11, and a value column beside them is the
 interval form (rule 1) whose rows happen to tile the genome. Whether a signal
 table is dense over the genome is a fact a consumer can check, not a form to
 declare. Truncating the last tile rather than dropping (clodius) or padding
@@ -451,7 +453,7 @@ precedents, by form:
   window function separately instead of storing a mergeable state.
 - **Bin tables.** Cooler's `bins` with implicit row id and `chrom_offset`
   index; multivec's per-chrom `(n_bins, tracks)` arrays; pbzarr's concatenated
-  `position` dimension. These are tilings (RFC 0003 rule 25) with a value
+  `position` dimension. These are tilings (RFC 0003 rule 11) with a value
   column beside them.
 - **Run-length.** S4Vectors `Rle`, pyrle, bionumpy's `RunLengthArray`, mosdepth
   per-base output, cooler's suggestion of RLE for `chrom`. None uses Arrow
@@ -465,7 +467,7 @@ the two means and the merge identity named here but defined in RFC 0009.
 
 - **oxbow:**
   - bigWig base records: emit `Int64` for `start`/`end` instead of `UInt32`
-    (already required by RFC 0001); emit `chrom` as a dictionary over the
+    (recommended by RFC 0001 rule 7); emit `chrom` as a dictionary over the
     chromosome tree, as the zoom scanner already does; flag `chrom`, `start`,
     `end`, `value` non-nullable; set `composeq:contigs` and
     `composeq:schema`.
@@ -519,10 +521,10 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
 - **Window at the contig end:** a window of length *L* starting *L*/2 before
   the contig end; the last *L*/2 elements are null with `composeq:fill_oob` in
   the buffer, and `end` exceeds the contig length.
-- **Dense summary form:** 10-base slices with columns `mean` and `mean0` (as RFC 0009 defines them) over a slice half
-  covered by value 2 gives `2` and `1`; `coverage` gives `0.5`; the
-  all-uncovered bin gives null under `mean` and 0 under `mean0`; the
-  consumer recovers `b` from `start`, `end` and *L* without any metadata.
+- **Dense summary form:** 10-base slices with columns `mean` and `mean0` (as
+  RFC 0009 defines them) over a slice half covered at value 2: `mean` 2.0,
+  `mean0` 1.0; an all-uncovered slice gives null under `mean` and 0 under
+  `mean0`; the slice extent follows from `start`, `end` and *L* alone.
 - **Zoom row mapping:** a bigWig zoom record maps to a row named by RFC
   0009's UCSC summary, sums widened to `Float64`; the merge identity itself
   is RFC 0009's to test.
@@ -536,7 +538,7 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
 ## What would make this a mistake
 
 - **Tensor consumers fill anyway.** If the first engine transform in every
-  pipeline destroys the fill under nulls, loaders call `fill_null` and rule 13
+  pipeline destroys the fill under nulls, loaders call `fill_null` and rule 10
   cost producers effort for nothing; NaN in the buffer with no validity bitmap
   would have been simpler.
 - **Integer and float values in one logical type cause more casts than they
@@ -561,19 +563,20 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
    unsigned types be accepted?
 2. **`span > step` in wiggle.** Error, or pass the overlapping rows through
    under rule 5?
-2. **Overlapping rows.** Should the interval form require disjoint rows (as
+3. **Overlapping rows.** Should the interval form require disjoint rows (as
    bigWig does) and reject text bedGraph with overlaps, instead of this
    draft's choice that disjointness is not guaranteed and consumers disjoin
    when they need to (rule 5)?
-3. **Zoom record alignment.** Whether bigWig zoom extents are multiples of the
+4. **Zoom record alignment.** Whether bigWig zoom extents are multiples of the
    reduction level from 0 needs checking against kent `bbiWrite.c` (TBD). If
    they are, rule 15 can require it.
-4. **Out-of-band track facts.** What a producer exposes beside a multi-track
+5. **Out-of-band track facts.** What a producer exposes beside a multi-track
    stream (source, units, description), and in what shape (rule 18).
 
-5. **Statistic names.** Rule 13 requires an unambiguous name and defers
+6. **Statistic names.** Rule 13 requires an unambiguous name and defers
    definitions to RFC 0009. Should this RFC list the names RFC 0009 defines,
    so a reader of a summary table has them without the cross-reference?
+
 ## Future possibilities
 
 - **Tensor annotations.** A multi-track dense or dense summary column may be

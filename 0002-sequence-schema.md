@@ -23,9 +23,9 @@ the Arrow stream; how the data is stored is out of scope.
 ## Motivation
 
 FASTA/FASTQ is the simplest format family and comes first in the Roadmap's
-Transport workstream. Settling it first also sets the conventions (logical vs
-physical types, nullability, metadata) that the alignment, variant and
-annotation schemas will reuse.
+Transport workstream. It was drafted first, and the conventions it settled
+(logical vs physical types, nullability, the meaning of null) were then
+generalized into RFC 0001 for the other schemas.
 
 While FASTA and FASTQ serve different purposes and are serialized in different
 ways, in relational form they really share the same schema up to one extra
@@ -50,13 +50,12 @@ RFC 2119 / RFC 8174.
 This RFC specifies a data type: column names, types, nullability and the meaning
 of each field. The contract is the Arrow stream. How the data is stored and
 optional reader modes are out of scope, and are left to future RFCs (see Future
-possibilities). Schema metadata is not specified yet (see Unresolved questions).
+possibilities). This RFC follows RFC 0001; its rules are cited by number as
+"0001 rule *n*", and schema metadata is 0001's (rules 23–25).
 
 This schema covers reading a whole FASTA or FASTQ source, one row per record.
 This RFC does not specify the output of region queries (i.e., slices) on
-nucleotide sequences (e.g. indexed FASTA). A future slicing RFC will define
-conventions for slicing and representations of that output (see Future
-possibilities).
+nucleotide sequences (e.g. indexed FASTA); RFC 0008 does.
 
 Other sources of sequence records beyond FASTA and FASTQ MAY also produce this
 schema. Examples are UCSC 2bit files and FASTQ stored in compressed formats such
@@ -127,7 +126,8 @@ encoding of string values.
 
 6. **Encoding.** All string values are UTF-8, as Arrow requires. If the input
    contains bytes that are not valid UTF-8, the producer MUST report an error.
-   It MUST NOT replace the value with null or with substitute characters.
+   It MUST NOT replace the value with null or with substitute characters
+   (0001 rule 15).
 
 ### Physical types
 
@@ -143,9 +143,8 @@ on this.
    `List` or `LargeList` with `UInt8` values. Consumers MUST accept `Utf8`,
    `LargeUtf8`, `List` and `LargeList`, and SHOULD accept `Utf8View`, which some
    Arrow implementations do not yet support. Two schemas that differ only in
-   which of them they use are conformant and equivalent. Consumers MUST NOT
-   depend on the name of a list's child field (`item` or `element`, depending on
-   the library).
+   which of them they use are conformant and equivalent (0001 rule 6). List
+   child names follow 0001 rule 12.
 8. Recommended defaults:
    - FASTA `sequence` SHOULD be `LargeUtf8`. A FASTA record can be a whole
      chromosome, and some chromosomes (in lungfish and salamanders, for example)
@@ -166,22 +165,22 @@ on this.
    would exceed the 32-bit offset limit. It has to end the batch early instead,
    even if that leaves fewer rows than the requested batch size. In general, a
    requested batch size is interpreted as the largest number of rows a batch may
-   have. Consumers MUST NOT assume every batch before the last has exactly that
-   many rows. Neither `Utf8` nor `Utf8View` can store a single value longer than
-   2³¹−1 bytes, so a producer using either one MUST report an error for such a
-   value.
+   have (0001 rule 11). Consumers MUST NOT assume every batch before the last
+   has exactly that many rows. Neither `Utf8` nor `Utf8View` can store a single
+   value longer than 2³¹−1 bytes, so a producer using either one MUST report an
+   error for such a value.
 
 ### Nulls
 
 10. Producers MUST NOT emit nulls in `name` or `sequence`.
 11. A null `quality_scores` means the source format has no quality scores, and
-    it means nothing else. A FASTQ producer MUST NOT emit nulls in
+    it means nothing else (0001 rule 14). A FASTQ producer MUST NOT emit nulls in
     `quality_scores`. A FASTA producer that emits `quality_scores` MUST emit
     only nulls in it.
 12. Producers SHOULD set each Arrow field's `nullable` flag to match the table
     above. A FASTQ producer MAY flag `quality_scores` non-nullable. Consumers
     MUST NOT reject a schema only because a non-nullable column is flagged
-    nullable.
+    nullable (0001 rule 13).
 
 ### Mapping from FASTA and FASTQ
 
@@ -206,6 +205,12 @@ columns.
     reject multi-line FASTQ, where the sequence or quality strings may be
     wrapped across multiple lines. If they accept it, the lines of the sequence
     string MUST be joined with line endings removed.
+
+### Metadata
+
+15. Producers SHOULD set `composeq:schema` to `sequence/0.1` (0001 rule 24).
+    This RFC defines no metadata key of its own; facts about the source are
+    out of band (0001 rule 25; see Future possibilities).
 
 ## Rationale and alternatives
 
@@ -292,8 +297,9 @@ other formats, and a schema that prescribed one of them would have to be
 revisited for each new format. What storage has to preserve is the Arrow schema
 itself. Writers that keep it (Parquet writers in arrow-rs and pyarrow store it
 in the file; Lance and Vortex are Arrow-native) round-trip this schema without
-loss, up to the string types that rule 7 treats as equivalent. How schema
-metadata survives storage is part of unresolved question 1.
+loss, up to the string types that rule 7 treats as equivalent. Whether
+metadata survives storage is addressed by 0001 rule 23: nothing a consumer
+needs may depend on it.
 
 ## Prior art
 
@@ -461,40 +467,22 @@ test whole-file reads only, not region queries (see Scope). They will cover:
 
 ## Unresolved questions
 
-1. **Schema metadata:** this schema may define specific metadata keys, for
-   example a schema identifier and version, the source format or the alphabet
-   (see Future possibilities). Which keys belong here, and how should custom
-   Arrow metadata be encoded? The encoding is likely to be shared by every
-   CompoSeq schema.
-2. **Record order:** should producers guarantee file order, given that
+1. **Record order:** should producers guarantee file order, given that
    polars-bio reads partitions in parallel? Should there be an optional
    row-index column?
 
 ## Future possibilities
 
-- **Slicing.** Extracting sequence at a set of intervals, for example region
-  queries on indexed FASTA (`.fai`). This is the most common way many workflows
-  use a reference, and it belongs with the Execution workstream rather than
-  here, for three reasons:
-
-  - It depends on the coordinate conventions being defined there (0-based
-    half-open versus 1-based closed, clipping at the end of a chromosome, strand
-    and reverse complement).
-  - It is close to the rasterization kernels: slicing at intervals and one-hot
-    encoding the result is the input pipeline for sequence models.
-  - Its output may need more than this schema: coordinate columns, a link back
-    to the source record and possibly tensor output.
-
-  The slicing RFC should not depend on how the sequence is stored. Plain FASTA
-  with `.fai`, BGZF FASTA with `.gzi` and `.fai`, and 2bit all support random
-  access to regions. ADAM's `Slice` record is prior art for this (see Prior
-  art). Slices should probably identify their reference by content digest, not
-  by assembly name (see the next item).
-
+- **Slicing.** Fulfilled by RFC 0008, which takes a table of intervals and
+  returns one row per interval with the sequence it covers, echoing the
+  query's columns; strand, out-of-bounds handling and reverse complement are
+  specified there. The reasoning that put it outside this RFC (coordinate
+  conventions, closeness to the rasterization kernels, output beyond this
+  schema) is RFC 0008's Motivation.
 - **Content digests.** FASTA, FASTQ and 2bit do not store digests, so this RFC
   defines none. Per-sequence digests are kernels for the Execution workstream.
   Each kernel should be named after the standard it implements, because
-  standards hash a normalised sequence, not the stored bytes:
+  standards hash a normalized sequence, not the stored bytes:
 
   - GA4GH refget (`sha512t24u` and MD5): removes every character outside A–Z
     after uppercasing, so `*`, `-` and `.` are dropped;
@@ -510,25 +498,24 @@ test whole-file reads only, not region queries (see Scope). They will cover:
   in SAM headers and `md5` in VCF `##contig` lines, belong to the alignment and
   variant schemas.
 
-- **Reader conventions.** A cross-cutting RFC for reader behaviour that applies
-  to every CompoSeq schema, such as treating `batch_size` as an upper bound
-  (rule 9).
+- **Reader conventions.** Batch size as an upper bound (rule 9), list child
+  names and nullable flags are now 0001 rules 11–13. Other reader behavior
+  that every schema shares could join them there.
 
-- **Schema metadata.** How custom Arrow metadata is encoded, and how it survives
-  storage, is likely to be shared by every CompoSeq schema (unresolved question
-  1). Candidates raised while drafting this RFC:
+- **Facts about the source.** RFC 0001 settled where metadata lives: the
+  schema identifier is `composeq:schema = sequence/0.1` (0001 rule 24), and
+  facts about the source go out of band (0001 rule 25). Three such facts were
+  raised while drafting this RFC and are worth exposing through the side
+  channel, since the table no longer shows them:
 
-  - a schema identifier and version, for example
-    `composeq:schema = sequence/0.1`;
-  - the source format (FASTA, FASTQ, 2bit, a decoded FASTQ codec). A table no
-    longer shows it, and it matters: a table read from 2bit can only contain
-    `ACGTN` in either case;
+  - the source format (FASTA, FASTQ, 2bit, a decoded FASTQ codec). It matters:
+    a table read from 2bit can only contain `ACGTN` in either case;
   - the alphabet (DNA, RNA or protein), as ADAM's `alphabet` field recorded. It
     could also be a column. Producers would still not validate residues against
     it (rule 4);
   - the original FASTA line width (see Byte-exact FASTA round trips).
 
-- **Permissive decoding.** An opt-in reader mode in which a field that fails to
+- **Relaxed decoding.** An opt-in reader mode in which a field that fails to
   decode (for example invalid UTF-8, or a quality string of the wrong length)
   becomes null instead of causing an error. Structural errors would still fail.
   This is not specific to sequences. It could be defined once, as a way to relax

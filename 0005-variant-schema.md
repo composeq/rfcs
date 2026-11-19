@@ -12,20 +12,26 @@ supersedes: null
 
 ## Summary
 
-Define one Arrow schema, **Variant 0.1**, for records read from VCF and BCF:
-one row per record, with multi-allelic records kept whole. The fixed VCF
-columns map to `chrom`, `start`, `end`, `id`, `ref`, `alt`, `qual` and
-`filter`. INFO fields declared in the header are typed children of one `info`
-struct, with undeclared keys kept as raw text in a catch-all. Per-sample FORMAT
-data has two canonical, interconvertible **list forms**: field-major
-(`genotypes`, one list per FORMAT key with one element per sample) and
-sample-major (`samples`, one struct per sample). Producers must offer the
-field-major form. GT is decoded into allele indices with per-allele phase,
-which is the only lossless encoding of VCF 4.4+ genotypes. Sample names travel
-in the data, as a `sample_id` child of either form. The stream carries only
-`composeq:schema` and `composeq:contigs` from the header; the header itself and
-the INFO/FORMAT definitions are exposed out of band. The contract is the Arrow
-stream; storage is out of scope.
+Define one Arrow schema, **Variant 0.1**, for a variant call record: a
+**locus** (`chrom`, `start`, `end`, from RFC 0001), the **alleles** at it
+(`ref` and a list `alt`, which allele indices refer to), **observations** of
+those alleles in samples (genotypes, with per-allele phase), and attributes at
+three levels: of the record (`id`, `qual`, `filter`, INFO), of an allele (INFO
+`Number=A`/`R`, parallel to `alt`), and of an observation (FORMAT). A record
+with no alternative allele is a reference-only site, and a record with no
+observations is a sites-only record; both are the type with a part empty, not
+a missing field. VCF and BCF are then a **mapping** onto this type, one row
+per record with multi-allelic records kept whole. INFO fields declared in the
+header are typed children of one `info` struct, with undeclared keys kept as
+raw text in a catch-all. Observations have two canonical, interconvertible
+**list forms**: field-major (`genotypes`, one list per FORMAT key with one
+element per sample) and sample-major (`samples`, one struct per sample);
+producers must offer the field-major form. GT is decoded into allele indices
+with per-allele phase, the only lossless encoding of VCF 4.4+ genotypes.
+Sample names travel in the data, as a `sample_id` child of either form. The
+stream carries only `composeq:schema` and `composeq:contigs` from the header;
+the header itself and the field definitions are exposed out of band. The
+contract is the Arrow stream; storage is out of scope.
 
 ## Motivation
 
@@ -67,33 +73,43 @@ RFC 2119 / RFC 8174. This RFC follows RFC 0001; rule numbers written as
 
 ### Scope
 
-This RFC specifies the Arrow schema for a whole-file or region read of VCF
-(4.2 through 4.5) and BCF 2.2, one row per record (0001/18). It covers the
-fixed columns, INFO, FORMAT, what the stream carries from the header and what
-a producer exposes out of band. Parsing follows the VCF
-and BCF specifications (hts-specs) and is not redefined here.
+This RFC specifies the variant call type: a locus, the alleles at it, the
+observations of those alleles in samples, and attributes of each. It then
+specifies how VCF (4.2 through 4.5) and BCF 2.2 map onto it, one row per
+record (0001/21). Any source of variant calls (a PLINK or BGEN matrix, a
+caller's own output, a VRS allele table, a sites list) MAY produce the type
+directly, keeping the meaning of each column; the genotype-matrix formats
+are not mapped here.
 
 Out of scope, and left to later RFCs (see Future possibilities): records split
 per ALT, the long (record × sample) table, variant normalization and
-identifiers such as VRS digests, and genotype-matrix formats (PGEN, BGEN, VCF
-Zarr) beyond noting that they MAY produce this schema.
+identifiers such as VRS digests.
 
-### Columns
+### The variant call type
 
-| Column            | Logical type                 | Nullable | Notes                                              |
-| ----------------- | ---------------------------- | -------- | -------------------------------------------------- |
-| `chrom`           | string (0001/8)              | no       | CHROM                                              |
-| `start`           | integer (0001/7)             | no       | POS − 1; `composeq:base` = `"0"`                   |
-| `end`             | integer (0001/7)             | no       | exclusive end, rule 4; `composeq:base` = `"1"`     |
-| `id`              | list<string>                 | yes      | ID split on `;`; `.` → null                        |
-| `ref`             | string                       | no       | REF                                                |
-| `alt`             | list<string>                 | no       | ALT split on `,`; `.` → empty list                 |
-| `qual`            | float32                      | yes      | `.` → null                                         |
-| `filter`          | list<string>                 | yes      | `PASS` → empty list; `.` → null; else failed names |
-| `info`            | struct<declared INFO keys>   | no       | rules 7–12                                         |
-| `info_undeclared` | map<string, string>          | yes      | rule 13                                            |
-| `genotypes`       | struct<sample_id: list<string>, {KEY}: list<T>> | yes | field-major, rules 15 and 19                 |
-| `samples`         | list<struct<sample_id: string, {KEY}: T>> | yes | sample-major, rules 16 and 19; optional            |
+A variant call record has three parts, and attributes of each:
+
+| Part | Columns | What it is |
+| --- | --- | --- |
+| **Locus** | `chrom`, `start`, `end` | where, on the reference (0001 rules 1, 3–5) |
+| **Alleles** | `ref`, `alt` | what may be there: the reference allele and the alternatives, which allele index *i* refers to |
+| **Observations** | `genotypes` or `samples` | which alleles each sample was observed to carry, with phase |
+| **Attributes** | record: `id`, `qual`, `filter`, `info`; allele: list children of `info` parallel to `alt`; observation: the children of `genotypes`/`samples` other than GT | properties of a record, of one allele, or of one sample's observation |
+
+| Column            | Logical type                 | Nullable | Part |
+| ----------------- | ---------------------------- | -------- | ---- |
+| `chrom`           | string (0001/8)              | no       | locus |
+| `start`           | integer, signed (rule 5)     | no       | locus; `composeq:base` = `"0"` |
+| `end`             | integer, signed (rule 5)     | no       | locus; exclusive end; `composeq:base` = `"1"` |
+| `ref`             | string                       | no       | alleles |
+| `alt`             | list<string>                 | no       | alleles; empty for a reference-only site |
+| `id`              | list<string>                 | no       | record attribute; empty when none |
+| `qual`            | float32                      | yes      | record attribute |
+| `filter`          | list<string>                 | yes      | record attribute; rule 8 |
+| `info`            | struct<declared keys>        | no       | record and allele attributes; rules 9–15 |
+| `info_undeclared` | map<string, string>          | yes      | record attributes not declared; rule 15 |
+| `genotypes`       | struct<sample_id: list<string>, {KEY}: list<T>> | yes | observations, field-major; rules 17, 21 |
+| `samples`         | list<struct<sample_id: string, {KEY}: T>> | yes | observations, sample-major; rules 18, 21; optional |
 
 1. **Names and order.** Producers MUST emit columns under these names, in
    this order when all are present. A producer MAY emit a subset. Consumers
@@ -105,14 +121,26 @@ Zarr) beyond noting that they MAY produce this schema.
    and values, or an equivalent `List<Struct<key, value>>`. Consumers MUST
    accept each equivalent physical type.
 
-### Fixed fields
-
 3. **`chrom`.** The CHROM value. A producer SHOULD emit a `Dictionary` seeded
    from the `##contig` lines in header order (0001/8). A CHROM not declared in
    the header is appended to the dictionary, not an error.
 
-4. **`start` and `end`.** `start` is POS − 1. `end` is the 0-based exclusive
-   end of the reference span the record covers, computed as the largest of:
+4. **Alleles.** `ref` is the reference allele at the locus, as written;
+   producers MUST NOT change case. `alt` is the list of alternative alleles
+   in order, so that allele index *i* ≥ 1 in an observation and in an allele
+   attribute refers to `alt[i − 1]`, and index 0 to `ref`. Elements MUST NOT
+   be null. A record with no alternative allele is a **reference-only site**:
+   `alt` is the empty list, the allele set is `{ref}`, and any observation
+   can only carry index 0. It is a well-formed record of the type, not a
+   record with a missing field (rule 7), and a consumer that wants variants
+   filters on a non-empty `alt`. Symbolic alleles (`<DEL>`, `<*>`), the
+   overlapping-deletion marker `*` and breakend strings are alleles like any
+   other and are kept verbatim.
+
+5. **Extent.** `start` and `end` bound the reference span the record covers,
+   0-based half-open (0001/3), so that `[start, end)` is what a region query
+   overlaps against (rule 29). For a record from VCF, `start` is POS − 1 and
+   `end` is the largest of:
    - `start + len(REF)`;
    - INFO `END`, when present (VCF ≤ 4.4; deprecated in 4.5 but still
      written), read as a 1-based inclusive end, which equals the exclusive
@@ -122,45 +150,58 @@ Zarr) beyond noting that they MAY produce this schema.
      SVLEN for files older than 4.4 (TBD: whether `<INS>` contributes only
      `len(REF)`, as VCF 4.5 implies);
    - for a `<*>` or `<NON_REF>` allele in a VCF 4.5 file, `start + max(LEN)`
-     over the FORMAT `LEN` values of all samples (TBD: whether to compute this
-     when only a subset of samples is read).
+     over the FORMAT `LEN` values of **all** samples in the record, whether or
+     not the caller selected them. `end` is a property of the record, and
+     MUST NOT change with the sample projection.
 
-   No surveyed implementation computes this exactly: noodles' `variant_end`,
-   which oxbow and datafusion-bio-formats use, takes INFO `END` or REF length
-   only. The rule above is this RFC's reading of VCF 4.5 §1.6.1 and is flagged
-   for Review. Breakend records (`ALT` containing `[` or `]`) use
+   This is close to noodles' `variant_end`, which oxbow uses for region
+   queries: for files before 4.5 it takes INFO `END` or REF length; for 4.5 it
+   takes the maximum of REF length, SVLEN and `LEN` over all samples. It
+   differs in applying the SVLEN clause to pre-4.5 files too (TBD). The rule
+   is this RFC's reading of VCF 4.5 §1.6.1 and is flagged for Review.
+   Breakend records (`ALT` containing `[` or `]`) use
    `start + len(REF)`. Both columns carry `composeq:base` (0001/5). A
    producer that emits 1-based closed output (0001/4) emits `start = POS` and
-   the same `end`. POS 0 (a telomere) gives `start = −1`, which is why
-   `UInt32` positions are discouraged here (TBD).
+   the same `end`. POS 0 (a telomere, a variant before the first base) gives
+   `start = −1` and `end = start + len(REF)`. A producer MUST represent it:
+   this RFC narrows 0001/7 to the signed physical types, `Int32` and `Int64`,
+   because `UInt32` cannot hold −1. noodles returns no position for POS 0,
+   so a producer built on it (oxbow today) emits null there and such records
+   never match a region query; both are errors under this rule (0001/14).
 
-5. **`id`, `ref`, `alt`, `qual`.**
-   - `id` holds the `;`-separated identifiers as a list. `.` means no
-     identifier and MUST be null. Elements MUST NOT be null.
-   - `ref` is the REF string as written. Producers MUST NOT change case.
-   - `alt` holds the `,`-separated ALT alleles in order, so that allele index
-     *i* ≥ 1 in GT and in Number=A/R fields refers to `alt[i − 1]`. Symbolic
-     alleles (`<DEL>`, `<*>`, `<NON_REF>`), the overlapping-deletion marker
-     `*`, and breakend strings are kept verbatim. `ALT=.` means the record has
-     no alternate allele and MUST be an empty list, not null (see Rationale).
-     Elements MUST NOT be null.
-   - `qual` is `Float32` (0001/10). `.` MUST be null. NaN and infinities are
-     values, not null.
+6. **Record attributes `id` and `qual`.** `id` holds the record's
+   identifiers as a list; no identifier is the empty list (rule 7), and
+   elements MUST NOT be null. `qual` is the call quality, `Float32`
+   (0001/10); `.` MUST be null, and NaN and infinities are values.
 
-6. **`filter`.** Three states, as the VCF specification defines them:
+7. **What `.` means in a fixed field.** The rule behind rules 4, 6 and 8: `.`
+   in a field whose value is a *set* (`id`, `alt`) is the empty set, a
+   value, and is an empty list; `.` in a field whose value is a *scalar*
+   (`qual`) is absence, and is null (0001/14). `filter` has both states and
+   the VCF specification names them: `PASS` is the empty set of failed
+   filters, and `.` is absence (filters not applied), so it is the one
+   field with both an empty list and a null. This is what oxbow does today.
+
+8. **`filter`.** Three states, as the VCF specification defines them:
    `PASS` MUST be an empty list; `.` (filters not applied) MUST be null; any
    other value is the list of failed filter names. Elements MUST NOT be null.
    Producers MUST NOT emit `["PASS"]`.
 
-### INFO
+### Record and allele attributes (INFO)
 
-7. **Container.** Typed INFO fields are children of one `info` struct, one
-   child per key declared by a `##INFO` line, in header order (0001/15). A
+An INFO field declared with `Number=A` or `R` is an attribute of each allele,
+stored as a list parallel to `alt` (or to `[ref] + alt`); every other INFO
+field is an attribute of the record. The type does not separate them
+structurally; the `Number` declaration says which a field is, and a
+consumer splitting a record per allele has to re-slice the allele attributes.
+
+9. **Container.** Typed INFO fields are children of one `info` struct, one
+   child per key declared by a `##INFO` line, in header order (0001/18). A
    producer MAY restrict the children to a subset the caller names. The
    struct itself is non-nullable; a record without INFO (`.`) has every child
    null or, for Flags, `false`.
 
-8. **Type mapping.** By declared Type:
+10. **Type mapping.** By declared Type:
 
    | VCF Type            | Arrow type |
    | ------------------- | ---------- |
@@ -170,10 +211,10 @@ Zarr) beyond noting that they MAY produce this schema.
    | Flag                | `Boolean`  |
 
    Integer MUST NOT be widened or narrowed; the reserved BCF values
-   (−2³¹ … −2³¹ + 7) are errors (0001/12). Float keeps 32-bit precision
+   (−2³¹ … −2³¹ + 7) are errors (0001/15). Float keeps 32-bit precision
    (0001/10).
 
-9. **Cardinality.** By declared Number:
+11. **Cardinality.** By declared Number:
    - `0` (Flag only) and `1` → scalar of the type above;
    - a fixed `n` > 1, `A`, `R`, `G` or `.` → `List<T>` with nullable
      elements. Producers MUST NOT use `FixedSizeList`, because the whole
@@ -182,48 +223,50 @@ Zarr) beyond noting that they MAY produce this schema.
    - A VCF 4.5 Number of `LA`, `LR`, `LG`, `P` or `M` (FORMAT only) → `List<T>`
      with nullable elements, as above.
 
-10. **Missing values** (0001/11).
+12. **Missing values** (0001/14).
     - A field absent from the record, or present as a whole-field `.`, is
       null. The two are not distinguished.
     - A `.` element inside a list is a null element. A list whose elements
-      are all `.` (`.,.,.`) is a list of nulls, not null and not an empty
-      list; VCF declares `.` and `.,.,.` equivalent, so producers MAY emit
-      null for either (TBD: pin one).
+      are all `.` (`.,.,.`) MUST be emitted as null, the same as a whole-field
+      `.`: VCF declares the two equivalent, the list's length carries no
+      information (it is fixed by the declaration and by `alt`), and null is
+      what 0001/14 means by absent. A list with some elements present keeps
+      its null elements (`1,.` → `[1, null]`). This is what oxbow does.
     - A BCF END_OF_VECTOR sentinel ends the list; the emitted list is shorter.
       A BCF MISSING sentinel is a null element.
     - A value whose text does not parse as the declared type, or whose
       element count contradicts a fixed `n`, `A`, `R` or `G`, MUST be reported
-      as an error (0001/12). Producers MUST NOT skip malformed INFO tokens.
+      as an error (0001/15). Producers MUST NOT skip malformed INFO tokens.
 
-11. **Flags.** A Flag child is non-nullable `Boolean`: `true` when the key is
+13. **Flags.** A Flag child is non-nullable `Boolean`: `true` when the key is
     present, `false` when absent. A Flag written with a value (`KEY=1`) is an
     error.
 
-12. **Field definitions.** An `info` child carries no Arrow field metadata
+14. **Field definitions.** An `info` child carries no Arrow field metadata
     for its declared Number, Type or Description. The Arrow type of the child
-    is what a consumer needs to read it (0001/20); the declaration itself is
-    a fact about the source and is exposed out of band (rule 22).
+    is what a consumer needs to read it (0001/23); the declaration itself is
+    a fact about the source and is exposed out of band (rule 24).
 
-13. **Catch-all.** `info_undeclared` is a `Map<Utf8, Utf8>` holding every INFO
+15. **Catch-all.** `info_undeclared` is a `Map<Utf8, Utf8>` holding every INFO
     key that the header does not declare, in record order, with the raw text
-    after `=` as the value (0001/14). A key with no `=` (an undeclared Flag)
+    after `=` as the value (0001/17). A key with no `=` (an undeclared Flag)
     has a null value. The column is null when the record has no undeclared
     key. A producer MAY leave the column out when the caller asks for a
     projection that excludes it. Undeclared keys MUST NOT be dropped silently;
     this replaces oxbow's current behavior.
 
-### FORMAT and genotypes
+### Observations (FORMAT and genotypes)
 
-14. **Type mapping.** FORMAT fields use the mapping in rules 8–10 with one
-    exception: GT is always the struct in rule 17, whatever its declared Type.
+16. **Type mapping.** FORMAT fields use the mapping in rules 10–12 with one
+    exception: GT is always the struct in rule 19, whatever its declared Type.
     There is no Flag in FORMAT. A FORMAT key whose field is absent for a
     sample (trailing fields omitted, or `.`) is null for that sample.
 
-15. **Field-major form (required).** A producer that emits per-sample data
+17. **Field-major form (required).** A producer that emits per-sample data
     MUST be able to emit `genotypes`, a struct whose first child is
-    `sample_id` (rule 19) followed by one child per FORMAT key declared in
+    `sample_id` (rule 21) followed by one child per FORMAT key declared in
     the header, in header order, each of type `List<T>` where `T` is the
-    key's type under rule 14. Every list in a row, `sample_id` included, has
+    key's type under rule 16. Every list in a row, `sample_id` included, has
     exactly one element per sample, in the order of the header `#CHROM` line,
     restricted to the samples the caller selected. An element is null when
     the field is missing for that sample. The `genotypes` column is null only
@@ -231,15 +274,15 @@ Zarr) beyond noting that they MAY produce this schema.
     column in that case. The FORMAT children MAY be restricted to a subset of
     keys the caller names; `sample_id` is always present.
 
-16. **Sample-major form (optional).** A producer MAY also, or instead on
+18. **Sample-major form (optional).** A producer MAY also, or instead on
     request, emit `samples`, a `List<Struct<sample_id: Utf8, {KEY}: T>>` with
     one struct per sample in the same order and with the same children as
-    rule 15, `sample_id` first (rule 19). The two
+    rule 17, `sample_id` first (rule 21). The two
     forms hold the same information and MUST be convertible into each other
     without loss. A producer MUST NOT emit both by default; if both are
     requested, both are emitted.
 
-17. **GT.** The GT value is decoded (0001/17) into
+19. **GT.** The GT value is decoded (0001/20) into
     `Struct<allele: List<Int32>, phased: List<Boolean>>`:
     - `allele[i]` is the 0-based allele index of the *i*-th allele (0 = REF,
       *k* = `alt[k − 1]`). A `.` allele is a null element.
@@ -257,12 +300,12 @@ Zarr) beyond noting that they MAY produce this schema.
     - An allele index past `len(alt)` is an error (TBD: or allowed, since
       VCF 4.5 local-allele files are not validated by every writer).
 
-18. **Other genotype fields.** PS, LAA, LAD, LPL, LEN and every other FORMAT
-    key are ordinary fields under rule 14. This RFC defines no dosage,
+20. **Other genotype fields.** PS, LAA, LAD, LPL, LEN and every other FORMAT
+    key are ordinary fields under rule 16. This RFC defines no dosage,
     phase-set or local-allele structure; LAA is a `List<Int32>` of 1-based
     ALT indices as written.
 
-19. **Sample identity.** Sample names are data, not metadata (0001/20). Both
+21. **Sample identity.** Sample names are data, not metadata (0001/23). Both
     forms MUST carry them in a `sample_id` child, which is the first child of
     the struct and is not a FORMAT key: in `genotypes` it is a `List<Utf8>`
     with one name per element, parallel to every other key's list; in
@@ -270,13 +313,16 @@ Zarr) beyond noting that they MAY produce this schema.
     `sampleId`). The names are those of the header `#CHROM` line, verbatim,
     in list order, restricted to the samples the caller selected, and MUST
     NOT be null. A producer SHOULD dictionary-encode `sample_id` (0001/8).
+    Because the names and their order are the same on every row, a consumer
+    resolves a name to a position once (from any row) and then addresses the
+    sample by index; it does not search each row.
     This RFC defines no `composeq:` key for sample names; the full sample
-    list of the file, selected or not, is available out of band (rule 22).
+    list of the file, selected or not, is available out of band (rule 24).
 
-20. **Struct-by-sample projection (optional).** A producer MAY offer
+22. **Struct-by-sample projection (optional).** A producer MAY offer
     oxbow's `genotype_by` layouts, in which samples are struct fields named by
     sample (`Struct<{sample}: Struct<{KEY}: T>>` or
-    `Struct<{KEY}: Struct<{sample}: T>>`), as a projection of rule 15. It is
+    `Struct<{KEY}: Struct<{sample}: T>>`), as a projection of rule 17. It is
     a derived form: its schema depends on the sample set, and it is not the
     canonical output. A sample name that is not a valid field name in the
     consumer's engine is the consumer's problem, not this RFC's.
@@ -284,21 +330,21 @@ Zarr) beyond noting that they MAY produce this schema.
 ### Header
 
 The stream carries two facts from the header as metadata hints, both defined
-by RFC 0001 (0001/21). Everything else in the header is a fact about the
-source and is exposed out of band (0001/22). This RFC defines no `composeq:`
+by RFC 0001 (0001/24). Everything else in the header is a fact about the
+source and is exposed out of band (0001/25). This RFC defines no `composeq:`
 key of its own.
 
-21. **Contigs.** `##contig` lines map to `composeq:contigs` (0001/21): a JSON
+23. **Contigs.** `##contig` lines map to `composeq:contigs` (0001/24): a JSON
     array of `{name, length}` in header order, with `length` null when the
     line has none. A producer that knows the sequences the file was called
     against (from `##contig` `md5` attributes, a `##reference` line it can
     resolve, or the caller) MAY add `digest`, the GA4GH seqcol digest of the
-    collection (0001/21); there is no separate assembly key. Other `##contig`
+    collection (0001/24); there is no separate assembly key. Other `##contig`
     attributes (`md5`, `assembly`, `species`) are not put in the stream; they
-    are part of the header exposed by rule 22.
+    are part of the header exposed by rule 24.
 
-22. **Header out of band.** A producer SHOULD expose, through a side channel
-    next to the stream (0001/22) and not in Arrow metadata:
+24. **Header out of band.** A producer SHOULD expose, through a side channel
+    next to the stream (0001/25) and not in Arrow metadata:
     - the header lines verbatim, in order, for byte-faithful write-back (for
       BCF, the header text stored in the file);
     - the parsed definitions: `fileformat`; `info`, `format`, `filter` and
@@ -310,42 +356,46 @@ key of its own.
     How the side channel is exposed (a method, a second stream, a file) is
     outside this RFC. A consumer MUST NOT need it to read any column.
 
-23. **Schema identity.** `composeq:schema` = `variant/0.1` (0001/21).
+25. **Schema identity.** `composeq:schema` = `variant/0.1` (0001/24).
 
 ### Mapping from VCF text and BCF
 
-24. **VCF text.** Fields are split as the VCF specification defines (`;` for
+26. **VCF text.** Fields are split as the VCF specification defines (`;` for
     ID, FILTER and INFO; `,` for ALT and list values; `:` for FORMAT). Percent
     encoding in INFO and FORMAT string values (`%3A` etc.) is undone
-    (0001/17). Invalid UTF-8 is an error.
+    (0001/20). Invalid UTF-8 is an error.
 
-25. **BCF.** `start` is the stored 0-based `pos`. `rlen` is used as
+27. **BCF.** `start` is the stored 0-based `pos`. `rlen` is used as
     `len(REF)` for `end`. Typed-vector MISSING and END_OF_VECTOR map as in
-    rule 10. The GT vector decodes per allele as `(v >> 1) − 1` with phase bit
+    rule 12. The GT vector decodes per allele as `(v >> 1) − 1` with phase bit
     `v & 1`; END_OF_VECTOR padding beyond a sample's ploidy is removed.
     Dictionary-encoded strings resolve through the header dictionary. A BCF
     and the VCF text it was converted from MUST produce equal tables up to
     the physical-type equivalences in rule 2.
 
-26. **gVCF.** Reference blocks (`ALT` of `<*>` or `<NON_REF>` with INFO `END`
+28. **gVCF.** Reference blocks (`ALT` of `<*>` or `<NON_REF>` with INFO `END`
     or FORMAT `LEN`) are records like any other and pass through with their
-    `end` computed by rule 4. Producers MUST NOT merge, expand or drop them
-    (0001/18).
+    `end` computed by rule 5. Producers MUST NOT merge, expand or drop them
+    (0001/21).
 
-27. **Region queries.** A region query returns every record whose
-    `[start, end)` overlaps the query interval, which includes deletions and
-    gVCF blocks that begin before the window. A producer that uses a tabix or
-    CSI index MUST NOT rely on POS alone (TBD: whether to require this, given
-    that the index itself uses `rlen`).
+29. **Extent.** A record's extent is `[start, end)` as rule 5 defines it,
+    and that is what a region query overlaps against: a deletion
+    or gVCF block that begins before a window and reaches into it is in the
+    window. What a region query returns is for a query RFC to define, and
+    none exists yet; it is not this
+    schema's; this rule only fixes the extent it operates on. A reader that
+    filters on POS alone misses such records, and tabix and CSI indexes are
+    built on POS, so an indexed reader has to test the extent after seeking
+    (oxbow does).
 
 ## Rationale and alternatives
 
 **`end` computed in the base schema.** Every surveyed project except oxbow
 precomputes an end, and region overlap on variants needs it. The VCF 4.5
-definition depends on INFO, ALT and FORMAT together, which stretches 0001/17's
+definition depends on INFO, ALT and FORMAT together, which stretches 0001/20's
 "needs only that field" boundary. It is included anyway because `end` is a
 locus column under 0001/1, and a locus column that is sometimes absent is
-worse than one whose definition is intricate. The exact rule 4 is new; the
+worse than one whose definition is intricate. The exact rule 5 is new; the
 conformance fixtures are meant to pin it down.
 
 **`alt` as a list, not a joined string.** datafusion-bio-formats' `|`-joined
@@ -353,12 +403,18 @@ string exists for a downstream VEP engine. Every other Arrow reader and the
 PGEN reader in the same crate use a list, and allele indices in GT and in
 Number=A/R fields index into it. A joined string is one `array_join` away.
 
-**`ALT=.` as an empty list.** 0001/11 maps format-defined placeholders to
-null, and `.` in ID, QUAL and FILTER is null here. ALT is different: `.` means
-the record has zero alternate alleles, which is a value, not an unknown. An
-empty list makes `len(alt)` the ALT count on every row and makes Number=A
-fields (length 0) consistent with it. oxbow already does this; Glow uses null.
-This departs from an earlier draft of this RFC, which had nullable elements.
+**`.` as the empty set in `id` and `alt`, absence in `qual` and `filter`.**
+0001/14 maps a format-defined placeholder to null, but it says what null
+means: absent. In ID and ALT, `.` does not mean the identifiers or alleles are
+unknown; it means there are none. A record with `ALT=.` is a reference-only
+site, a well-formed variant call record whose allele set is `{ref}`: the
+degenerate case of the type, not a record with a missing field. The empty list
+says that, and makes `len(alt)` the allele count on every row and Number=A
+fields (length 0) consistent with it. QUAL `.` is a number not computed, and
+FILTER `.` is filters not applied, both absence, so both are null, with `PASS`
+as the empty set of failures. oxbow does exactly this for all four fields
+today; Glow uses null for ALT, and an earlier draft of this RFC had null for
+ID.
 
 **Separate `ref` and `alt`, not Hail's single `alleles` list.** Hail's
 `[REF, ALT…]` makes GT indices line up with list positions. But every VCF
@@ -373,7 +429,7 @@ The Glow form keeps the literal text and survives `array_join` round trips;
 it is flagged for Review. GA4GH/ADAM's three booleans were not adopted because
 the failed names are needed anyway.
 
-**INFO in a struct.** 0001/15 recommends it. Top-level `INFO_*` columns
+**INFO in a struct.** 0001/18 recommends it. Top-level `INFO_*` columns
 (datafusion-bio-formats, Glow, duckhts) are easier in SQL but collide with
 FORMAT keys (datafusion-bio-formats prefixes `fmt_` on collision) and make
 the top level depend on the file. Engines can unnest.
@@ -392,11 +448,11 @@ also lets the column feed boolean filters without `coalesce`.
 `List<Struct<key, value>>` (equivalent, and what consumers without `Map`
 support see) and a typed union, which depends on inferring types without a
 declaration. Raw text is lossless and the key is recoverable; the cost is that
-undeclared values stay strings, which 0001/14 accepts. Only datafusion-bio-
+undeclared values stay strings, which 0001/17 accepts. Only datafusion-bio-
 formats' `preserve_record_layout` keeps raw INFO today, and it keeps all of it.
 
 **Field-major required, sample-major optional.** Both are canonical and
-interconvertible (cross-cutting §7, decided 2026-11-17). Field-major is
+interconvertible (a decision recorded in this Rationale). Field-major is
 required because:
 - it is BCF's on-disk layout and VCF Zarr's array layout, so BCF producers
   emit it without a transpose;
@@ -409,26 +465,49 @@ sample at a time and is the natural input to the long table; it stays as an
 option. Wide per-sample columns (oxbow's default, vcf2parquet, duckhts) put
 sample names in the schema, which breaks schema equality across files and,
 at biobank scale, produces millions of Parquet column chunks. They remain as a
-projection (rule 20) because projecting one sample out of storage is where
-they win.
+projection (rule 22) because projecting one sample out of storage is where
+they win, and by a wide margin. Measured on 2026-11-18 with 100,000 records ×
+1,000 samples (two `Int32` FORMAT keys, about 164 MB of Parquet in either
+layout; Polars 2.1.0, DuckDB 2.0.0), extracting one sample's `DP` by known
+position:
+
+| | samples as struct fields (rule 22) | sample-major list (rule 18) |
+| --- | --- | --- |
+| Polars, in memory | 0.5 ms | 1.1 ms |
+| Polars, from Parquet | 2.1 s | 3.7 s |
+| DuckDB, from Parquet | 17 ms | 893 ms |
+
+In memory the two are the same: a gather over a child buffer against a
+pointer to a child array. From storage the difference is projection pushdown.
+A sample that is a struct field is a leaf column in Parquet, so an engine that
+prunes leaves (DuckDB) reads one thousandth of the file; a sample that is a
+list element shares its leaf column with every other sample, so there is
+nothing to skip. Polars did not prune the nested projection in either layout.
+The opposite case, the mean `DP` over all samples, took 0.95–1.3 s in the
+list layout and 1.7 s in the struct layout as a 1,000-term SQL expression
+that exceeded DuckDB's default expression-depth limit; at 100,000 samples it
+would not be writable. The two layouts have the same in-memory cost and
+opposite I/O profiles, which is the case for keeping both: the list form for
+interchange and cohort-wide work, the struct-by-sample projection for storage
+read one sample at a time.
 
 **Sample names inline, not in metadata.** The list form's schema is the same
 for every file, so sample identity must live in the data or in metadata.
 datafusion-bio-formats uses field metadata; Glow puts `sampleId` inline. An
 earlier draft of this RFC used a `composeq:samples` metadata key with an
-optional inline child, and left the choice open. 0001/20 settles it: a
+optional inline child, and left the choice open. 0001/23 settles it: a
 genotype with no name is misread, and Arrow metadata is dropped by Polars and
 DuckDB on import and by DataFusion on Parquet read, so the names go in the
 data. The cost is a string per sample per record, and in the field-major form
 a `sample_id` list that is identical on every row. Dictionary encoding is the
-physical remedy (rule 19): the per-row cost becomes one index per sample, and
+physical remedy (rule 21): the per-row cost becomes one index per sample, and
 the names themselves are stored once per batch. The alternative, a separate
 sample table (duckhts `read_bcf_samples`), is what the side channel in rule
-22 provides for the full cohort, but a stream has to carry its own names.
+24 provides for the full cohort, but a stream has to carry its own names.
 
 **Header out of band, not in metadata.** datafusion-bio-formats carries the
 header, the INFO/FORMAT definitions and the sample names in `bio.vcf.*`
-metadata keys, which lets its output be written back to VCF. 0001/22 moves
+metadata keys, which lets its output be written back to VCF. 0001/25 moves
 those facts to a side channel: no column needs them to be read, the typed
 `info` and `genotypes` children already encode Number and Type, and metadata
 that is dropped on import cannot be relied on for write-back anyway. The
@@ -441,7 +520,7 @@ Glow and VCF Zarr's `List<Int>` plus one `phased` boolean, −1 sentinels, and
 oxbow's struct. The string needs a parser for every computation. Hail's packed
 int cannot hold ploidy > 2 or a partially missing call. One boolean per call
 cannot represent `0/1|2`, which VCF 4.4 allows and BCF stores per allele.
-Sentinels are unnecessary with a validity bitmap (0001/11). The struct is
+Sentinels are unnecessary with a validity bitmap (0001/14). The struct is
 lossless, is what noodles and htslib hand back, and is what oxbow and duckhts
 `read_geno` already emit. `phased[0]` carries the leading indicator so that a
 4.4 file round-trips; the inference for files that omit it follows the
@@ -468,7 +547,7 @@ what this RFC takes from each:
   header metadata.
 - **datafusion-bio-formats / polars-bio.** The source of the field-major
   `genotypes: Struct<key: List<T>>` layout, of `false` for absent Flags, of
-  "no `FixedSizeList`", and of the shape of the parsed header in rule 22
+  "no `FixedSizeList`", and of the shape of the parsed header in rule 24
   (its `bio.vcf.*` keys carry per-field Number/Type/Description, sample
   names on the `genotypes` field and raw header lines, in Arrow metadata
   rather than out of band). It differs in the joined-string `alt`, `id` and
@@ -479,9 +558,9 @@ what this RFC takes from each:
   form and a warning about dropping sample identity.
 - **duckhts.** The clearest missing-value contract surveyed (absent → NULL,
   `.` element → NULL element, END_OF_VECTOR → shorter list), adopted in rule
-  10. `read_geno`'s `alleles` + `phase_before` is the same GT encoding as
-  rule 17 under another name, and its separate `read_bcf_samples` table is the
-  normalized alternative to rule 19.
+  12. `read_geno`'s `alleles` + `phase_before` is the same GT encoding as
+  rule 19 under another name, and its separate `read_bcf_samples` table is the
+  normalized alternative to rule 21.
 - **vcf2parquet.** One row per ALT, with A/R/G re-slicing and GT re-coding
   to biallelic. Evidence that splitting belongs in a derived RFC with a
   defined re-slicing rule.
@@ -496,20 +575,20 @@ what this RFC takes from each:
   passing gVCF blocks through.
 - **ADAM / bdg-formats** (inactive). Split and long by construction; typed
   reserved INFO keys plus a string map. The string map is the precedent for
-  rule 13; the renaming is not followed.
+  rule 15; the renaming is not followed.
 - **BigQuery Variant Transforms.** Nests Number=A values inside a per-ALT
   record. The only structural binding of A-fields to alleles; incompatible
   with a single `info` struct and left to the split-per-ALT RFC. Its −2³¹
   sentinel bug is a reminder why sentinels are avoided.
 - **TileDB-VCF, VCF Zarr, scikit-allel, SeqArray.** Tensor and array layouts,
-  all field-major, which rule 15's layout hands off to. VCF Zarr's
+  all field-major, which rule 17's layout hands off to. VCF Zarr's
   `call_genotype` (−1 missing, −2 fill) and `call_genotype_phased` (one per
   call) are the closest array analog; this RFC uses nulls and per-allele
   phase instead. VCF Zarr's sized dimensions for `A`/`R`/`G` are a derived
   dense form.
 - **noodles, htslib (pysam, cyvcf2), bcftools.** noodles and htslib both
   expose per-allele phase; pysam and cyvcf2 collapse it to one flag. BCF
-  itself stores `(allele + 1) << 1 | phased` per allele, which rule 25
+  itself stores `(allele + 1) << 1 | phased` per allele, which rule 27
   decodes.
 - **GA4GH** (retired schemas, VRS, Beacon). 0-based half-open and `calls`
   nested per record. VRS identifiers are deferred (Future possibilities).
@@ -517,17 +596,17 @@ what this RFC takes from each:
 ## Migration
 
 - **oxbow:**
-  - add `end` (rule 4) and make 0-based `start`/`end` the default, with
+  - add `end` (rule 5) and make 0-based `start`/`end` the default, with
     `coords="11"` as the labeled alternative (0001/4–5);
   - make the field-major list form (`genotypes`) the default when samples are
-    requested, and keep `genotype_by` as the projection in rule 20;
-  - add the `sample_id` child to both list forms (rule 19); set
+    requested, and keep `genotype_by` as the projection in rule 22;
+  - add the `sample_id` child to both list forms (rule 21); set
     `composeq:contigs` and `composeq:schema`; expose the header through a
-    side channel as `chrom_names` and `chrom_sizes` already are (rule 22);
+    side channel as `chrom_names` and `chrom_sizes` already are (rule 24);
   - replace `FixedSizeList` with `List`; emit `false` for absent Flags;
-  - `id` `.` → null instead of an empty list;
+  - emit `start = −1` for POS 0 instead of null (rule 5);
   - report errors for unparseable INFO values and GT alleles instead of
-    nulling or dropping them (0001/12); add `info_undeclared` instead of
+    nulling or dropping them (0001/15); add `info_undeclared` instead of
     dropping undeclared keys.
 
   These are breaking changes and need a matching version bump.
@@ -536,16 +615,17 @@ what this RFC takes from each:
     `""` for `ALT=.` are the largest user-visible change; the VEP engine
     needs a join expression);
   - `qual` becomes `Float32`; `start`/`end` default to 0-based half-open with
-    `composeq:base` (0001 Migration);
+    `composeq:base` (0001 Migration), and move from `UInt32` to a signed type
+    so that POS 0 is representable (rule 5);
   - INFO moves into an `info` struct, and the single-sample special case
     goes away so that `genotypes` has the same shape for one sample as for
     many; the `fmt_` prefix is no longer needed;
-  - GT becomes the rule 17 struct; the `vcf_an`/`vcf_ac`/`vcf_af` UDFs read
+  - GT becomes the rule 19 struct; the `vcf_an`/`vcf_ac`/`vcf_af` UDFs read
     `allele` instead of parsing text; the dosage mode becomes a derived form;
   - the `bio.vcf.*` metadata is retired from the stream: sample names move
-    into `sample_id` (rule 19), the contig list into `composeq:contigs`, and
-    the header lines and field definitions into a side channel (rule 22); the
-    keys MAY still be emitted during a transition (RFC 0001 unresolved
+    into `sample_id` (rule 21), the contig list into `composeq:contigs`, and
+    the header lines and field definitions into a side channel (rule 24); the
+    keys may still be emitted during a transition (RFC 0001 unresolved
     question 2);
   - the `_long` view is unchanged in purpose and becomes the long-table RFC's
     reference implementation.
@@ -565,7 +645,8 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
 
 - a multi-allelic record with Number=A, R and G INFO fields, checking list
   lengths against `len(alt)`;
-- `ALT=.` (empty `alt`, zero-length A-fields), `ID=.`, `QUAL=.`;
+- `ALT=.` (empty `alt`, zero-length A-fields), `ID=.` (empty `id`), `QUAL=.`
+  (null);
 - FILTER `PASS`, `.`, one failure and two failures;
 - INFO Flag present and absent (`true`/`false`, never null); an undeclared
   key, landing in `info_undeclared`; a whole-field `.`; `.,.,.`;
@@ -601,7 +682,7 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
 
 ## What would make this a mistake
 
-- **`end` is wrong often enough to be distrusted.** If rule 4 disagrees with
+- **`end` is wrong often enough to be distrusted.** If rule 5 disagrees with
   bcftools' `%END` or with tabix overlap on real SV and gVCF data, users will
   recompute it and the column becomes noise. The fix would be to define `end`
   as `start + len(REF)` only and leave the rest to a derived column.
@@ -612,7 +693,7 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   expecting it. Then a separate sample table keyed by position, with the
   stream carrying only a count, should have been the rule.
 - **Write-back is wanted more than expected.** If users routinely need to
-  rebuild a VCF from a table and the side channel in rule 22 is not there
+  rebuild a VCF from a table and the side channel in rule 24 is not there
   when they do (a Parquet file written by a third party, a stream handed
   between processes), the header should have been carried in the stream
   after all, at the cost of a key whose absence is not harmless.
@@ -621,31 +702,23 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   materialize, and every producer carries a transpose that is rarely wanted.
 - **The GT struct is too awkward for SQL.** If users reach for a string GT
   for every query, decoding bought nothing and a `gt_string` view should have
-  been canonical, as it is for CIGAR in the alignment discussion.
+  been canonical, the same bet RFC 0006 makes for CIGAR by decoding it.
 - **Non-nullable Flags break concatenation** with tables whose header did not
   declare the Flag, which then lack the child entirely. Union-by-name with a
   missing non-nullable column fails in some engines.
 
 ## Unresolved questions
 
-1. **`end` for `<INS>`, breakends and VCF 4.5 `LEN`** (rule 4). Does an
-   insertion contribute `len(REF)` only? Is `LEN` taken over all samples or
-   the selected ones?
+1. **`end` for `<INS>`, breakends and pre-4.5 SVLEN** (rule 5). Does an
+   insertion contribute `len(REF)` only? Should the SVLEN clause apply to
+   files before 4.5, where noodles does not apply it?
 2. **Which genotype form is required.** This draft requires field-major. The
    argument is the tensor roadmap and BCF's layout; the counter-argument is
    that most prior art (Glow, Exon, BigQuery, duckhts) is sample-major.
-3. **`ALT=.`:** empty list (this draft) or null, as the brief for this RFC
-   and 0001/11 suggest.
-4. **`filter`:** empty list for PASS, or Glow's `["PASS"]`.
-5. **All-missing lists:** list of nulls (this draft) or null, given that VCF
-   makes `.` and `.,.,.` equivalent.
-6. **Allele index out of range** (rule 17): error, or kept.
-7. **Telomere POS 0** gives `start = −1`, which `UInt32` cannot hold. Should
-   this RFC narrow 0001/7 to signed types?
-8. **Region query semantics** (rule 27): is overlap on `[start, end)`
-   required of producers, or is that the query RFC's job?
-9. **Contigs digest from a VCF.** When should a producer set `digest` in
-   `composeq:contigs` (rule 21)? `##contig` `md5` attributes are optional and
+3. **`filter`:** empty list for PASS, or Glow's `["PASS"]`.
+4. **Allele index out of range** (rule 19): error, or kept.
+5. **Contigs digest from a VCF.** When should a producer set `digest` in
+   `composeq:contigs` (rule 23)? `##contig` `md5` attributes are optional and
    a seqcol digest needs the sequence digests of every contig; a header that
    lacks them can only be matched to a known collection by name and length.
 
@@ -660,7 +733,7 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   HealthOmics produce. A standard projection of the sample-major form.
 - **Variant identifiers.** A VRS allele digest column computed from `chrom`,
   `start`, `ref` and each ALT, with the reference identified through the
-  `digest` in `composeq:contigs` (rule 21). The column must name its VRS
+  `digest` in `composeq:contigs` (rule 23). The column must name its VRS
   version,
   because 2.1 changed the normalization of some insertions and therefore
   their digests.
@@ -677,7 +750,7 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   Glow, bcftools `+split-vep`) into `List<Struct>` from the `Description`
   text, which involves a convention choice and so is derived.
 - **Write-back.** A conformance level for producers whose side channel (rule
-  22) suffices to rebuild the header and record layout byte for byte
+  24) suffices to rebuild the header and record layout byte for byte
   (datafusion-bio-formats' `preserve_record_layout`), and a settled shape
   for that side channel once RFC 0001 fixes how one is exposed.
 - **Relaxed decoding** and an `_errors` column, as RFC 0001 and RFC 0002

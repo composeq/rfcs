@@ -20,8 +20,9 @@ accepted.
 | [0008](0008-slicing.md) | Slicing sequence and signal at many intervals | Kernel semantics | Draft |
 | [0009](0009-rasterization.md) | Rasterizing intervals onto positions and bins | Kernel semantics | Draft |
 
-RFCs 0003–0009 are rough first drafts (2026-11-18): each makes a concrete
-call on every open choice and lists the calls it is least sure of under
-"Unresolved questions". Decisions in one draft that another depends on
-(RFC 0004's summary struct and out-of-bounds fill, RFC 0008's query echo) have
-been reconciled; the rest has not been reviewed.
+Every RFC in the series is a Draft that has been through one review pass
+(2026-11-18). Each schema RFC opens with the essential type it describes and
+treats the file formats as mappings onto it; each kernel RFC defines one
+operation, with transforms on its input or output left to the caller. The
+choices an author is least sure of are listed under "Unresolved questions";
+"(TBD)" in the text marks a fact about a format still to be verified.

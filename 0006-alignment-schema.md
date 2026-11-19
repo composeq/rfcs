@@ -12,17 +12,19 @@ supersedes: null
 
 ## Summary
 
-Define one Arrow schema, **Alignment 0.1**, for records read from SAM, BAM and
-CRAM: the column names, their logical types, which columns can be null, how
-the SAM optional fields (tags) are represented, and how parsed records map onto
-columns. The read fields (`name`, `sequence`, `quality_scores`) are the fields
-of RFC 0002, so unaligned reads (uBAM) are a sequence table with extra columns.
-The locus fields follow RFC 0001 (`chrom`, `start`, `end`, with `mate_` for the
-mate). SAM placeholders (`*`, POS 0, MAPQ 255) become null. CIGAR is decoded
-into a list of (operation, length) pairs. Tags are split between a struct of
-declared, typed tags and a lossless map of the SAM text of every other tag.
-Mapped, unmapped, secondary and supplementary records share one table. The
-contract is the Arrow stream; storage is out of scope.
+Define one Arrow schema, **Alignment 0.1**, for an alignment record: a
+**query** (the read: `name`, `sequence`, `quality_scores`, with RFC 0002's
+definitions), its **placement** on a reference (`chrom`, `start`, `end`,
+`strand`, `mapping_quality`, with RFC 0001's locus columns), the **alignment**
+between the two (`cigar`, decoded into a list of (operation, length) pairs),
+and attributes of the record (`flags`, the mate as a related locus,
+`template_length`, and the SAM tags, split between a struct of declared,
+typed tags and a lossless map of the SAM text of every other). An unaligned
+read is the type with its placement and alignment empty, so uBAM produces this
+schema. SAM, BAM and CRAM are then mappings onto the type, one row per record;
+SAM placeholders (`*`, POS 0, MAPQ 255) become null, and mapped, unmapped,
+secondary and supplementary records share one table. The contract is the Arrow
+stream; storage is out of scope.
 
 ## Motivation
 
@@ -56,60 +58,70 @@ tags, and the header.
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
-RFC 2119 / RFC 8174.
+RFC 2119 / RFC 8174. This RFC follows RFC 0001; rules cited as "RFC 0001 rule
+*n*" are not restated here.
 
 ### Scope
 
-This RFC specifies the Arrow schema produced when reading SAM text, BAM or
-CRAM, one row per alignment record (RFC 0001 rule 18). It covers whole-file
-reads and region queries alike: a region query returns a subset of rows with
-the same schema. It specifies the mapping from the three source formats to
-columns. It does not specify parsing, which follows the SAM, BAM and CRAM
-specifications (hts-specs), nor decoding of CRAM, which needs the reference
-sequences (see Mapping from CRAM).
+This RFC specifies the alignment record type: a query sequence, its placement
+on a reference, the alignment between the two, and attributes of the record.
+It then specifies how SAM text, BAM and CRAM map onto it, one row per record
+(RFC 0001 rule 21), for whole-file reads and region queries alike. It does not
+specify parsing, which follows the SAM, BAM and CRAM specifications
+(hts-specs), nor CRAM decoding, which needs the reference sequences and is the
+producer's concern. Other sources of alignments (SRA alignment tables, PAF once
+decoded) MAY produce the type, keeping the meaning of each column; the
+conformance suite tests only SAM, BAM and CRAM.
 
-The schema is a superset of RFC 0002's for unaligned reads. A producer reading
-an unaligned BAM or CRAM MAY emit only the RFC 0002 columns plus `tags` and
-`tags_raw` (rule 1 allows projection).
+### The alignment record type
 
-Other sources of alignment records MAY produce this schema, for example SRA
-alignment tables or PAF once decoded, under the same condition as RFC 0002:
-the mapping keeps the meaning of each column, and a column with no equivalent
-in the source is null. The conformance suite tests only SAM, BAM and CRAM.
+An alignment record has three parts, and attributes:
 
-### Columns
+| Part | Columns | What it is |
+| --- | --- | --- |
+| **Query** | `name`, `sequence`, `quality_scores` | the read, with RFC 0002's definitions, in the orientation the record stores it |
+| **Placement** | `chrom`, `start`, `end`, `strand`, `mapping_quality` | where on the reference the query was placed, which way, and how confidently (RFC 0001 rules 1, 3–5, 7–9) |
+| **Alignment** | `cigar` | how the query's bases map onto the placed span |
+| **Attributes** | `flags`, `mate_chrom`, `mate_start`, `template_length`, `tags`, `tags_other` | a bitset of record properties; a related locus (RFC 0001 rule 2); a pair statistic; the declared and undeclared tags |
 
-| Column            | Logical type                        | Nullable | SAM field | Null when                       |
-| ----------------- | ----------------------------------- | -------- | --------- | ------------------------------- |
-| `name`            | string                              | yes      | QNAME     | `*`                             |
-| `flags`           | integer (UInt16)                    | no       | FLAG      | —                               |
-| `chrom`           | string                              | yes      | RNAME     | `*` (BAM refID −1)              |
-| `start`           | integer (position)                  | yes      | POS       | 0 (BAM pos −1)                  |
-| `end`             | integer (position)                  | yes      | derived   | `start` is null                 |
-| `mapping_quality` | integer (UInt8)                     | yes      | MAPQ      | 255                             |
-| `cigar`           | list<struct<op: string, len: integer>> | yes   | CIGAR     | `*` (BAM n_cigar_op 0)          |
-| `mate_chrom`      | string                              | yes      | RNEXT     | `*` (BAM next_refID −1)         |
-| `mate_start`      | integer (position)                  | yes      | PNEXT     | 0 (BAM −1)                      |
-| `template_length` | integer (Int32)                     | no       | TLEN      | —                               |
-| `sequence`        | string                              | yes      | SEQ       | `*` (BAM l_seq 0)               |
-| `quality_scores`  | list<uint8>                         | yes      | QUAL      | `*` (BAM all 0xFF)              |
-| `tags`            | struct<declared tags…>              | no       | optional fields | — (each child nullable)   |
-| `tags_raw`        | map<string, string>                 | no       | optional fields | —                         |
+An **unaligned read** is a record whose placement and alignment are empty: the
+query columns and attributes are present and `chrom`, `start`, `end`,
+`strand`, `mapping_quality` and `cigar` are null. It is the type with two
+parts empty, not a different type, so an unaligned BAM or CRAM produces this
+schema (and MAY project to RFC 0002's columns plus the tags).
+
+| Column            | Logical type                        | Nullable | Part | Null when (SAM placeholder) |
+| ----------------- | ----------------------------------- | -------- | ---- | --------------------------- |
+| `name`            | string                              | yes      | query | `*` |
+| `sequence`        | string                              | yes      | query | `*` (BAM `l_seq` 0) |
+| `quality_scores`  | list<uint8>                         | yes      | query | `*` (BAM all 0xFF) |
+| `chrom`           | string                              | yes      | placement | `*` (BAM refID −1) |
+| `start`           | integer (position)                  | yes      | placement | POS 0 (BAM pos −1): unplaced |
+| `end`             | integer (position)                  | yes      | placement | `start` is null |
+| `strand`          | string                              | yes      | placement | `start` is null |
+| `mapping_quality` | integer (UInt8)                     | yes      | placement | 255 |
+| `cigar`           | list<struct<op: string, len: integer>> | yes   | alignment | `*` (BAM `n_cigar_op` 0) |
+| `flags`           | integer (UInt16)                    | no       | attribute | — |
+| `mate_chrom`      | string                              | yes      | attribute | `*` (BAM next_refID −1) |
+| `mate_start`      | integer (position)                  | yes      | attribute | PNEXT 0 (BAM −1) |
+| `template_length` | integer (Int32)                     | no       | attribute | — |
+| `tags`            | struct<declared tags…>              | no       | attribute | — (each field nullable) |
+| `tags_other`      | map<string, string>                 | no       | attribute | — |
 
 1. **Names and projection.** The column names above are canonical. Producers
    MUST emit columns under these names, SHOULD use the order shown when they
    emit all of them, and MAY emit a subset. Consumers MUST look columns up by
    name. A producer MAY add extra columns, including other representations of
-   a canonical column (for example `cigar_string`, see rule 9), as RFC 0002
+   a canonical column (for example `cigar_string`, see rule 10), as RFC 0002
    rule 3 allows; names within one output MUST be unique.
 
 2. **Nullability.** Producers SHOULD set each field's `nullable` flag as in
    the table. Consumers MUST NOT reject a schema only because a non-nullable
-   column is flagged nullable (RFC 0002 rule 12). Null means absent in the
-   source and nothing else (RFC 0001 rule 11). The placeholders of SAM are
+   column is flagged nullable (RFC 0001 rule 13). Null means absent in the
+   source and nothing else (RFC 0001 rule 14). The placeholders of SAM are
    those in the "Null when" column: `*` for QNAME, RNAME, CIGAR, RNEXT, SEQ and
    QUAL; `0` for POS and PNEXT; `255` for MAPQ. TLEN `0` is not a placeholder
-   (RFC 0001 rule 11) and is kept as `0`.
+   (RFC 0001 rule 14) and is kept as `0`.
 
 3. **Unmapped, secondary and supplementary records** are rows of the same
    table, with the same schema. Producers MUST NOT drop or reorder them, and
@@ -117,13 +129,13 @@ in the source is null. The conformance suite tests only SAM, BAM and CRAM.
    placeholders in rule 2 produce nulls. A placed unmapped read (0x4 set, with
    RNAME and POS) therefore keeps `chrom` and `start`.
 
-### Read fields
+### Query
 
 4. **`name`** is QNAME. It is the same field as RFC 0002's `name`, except that
    it is nullable: SAM allows `*`, which FASTQ does not. (TBD: a CRAM file
    whose names were dropped; the CRAM specification says the decoder should
-   generate names. Whether producers emit the generated name or null is
-   unresolved question 4.)
+   generate names. Whether producers emit the generated name or null is the
+   producer's choice, stated out of band; see rule 22.)
 
 5. **`sequence`** is SEQ, with RFC 0002 rule 4's definition: every character
    kept as parsed, including case, `=` and `.`. The sequence is in the
@@ -140,7 +152,7 @@ in the source is null. The conformance suite tests only SAM, BAM and CRAM.
    equal; otherwise the producer MUST report an error. Elements MUST NOT be
    null.
 
-### Locus fields
+### Placement
 
 7. **`chrom`, `start`, `end`.** These are the RFC 0001 locus columns (rules 1,
    3, 5, 7, 8).
@@ -148,37 +160,39 @@ in the source is null. The conformance suite tests only SAM, BAM and CRAM.
      `Dictionary` whose values are the `@SQ` names in header order (RFC 0001
      rule 8), so that dictionary index *i* is BAM refID *i*.
    - `start` is the 0-based position of the first reference base the alignment
-     covers: POS − 1 in SAM, `pos` as stored in BAM. It is null for POS 0.
+     covers: POS − 1 in SAM, `pos` as stored in BAM. POS 0 is SAM's placeholder
+     for an unplaced record, so it is null (RFC 0001 rule 14); unlike VCF's
+     POS 0, it never denotes a position.
    - `end` is `start` plus the reference span of the CIGAR, which is the sum
      of the lengths of `M`, `D`, `N`, `=` and `X` operations. It is 0-based
      exclusive, so `end - start` is the number of reference bases covered. When
      the reference span is zero, which includes every record with CIGAR `*`
      (a placed unmapped read) and a CIGAR of only clips and insertions, `end`
-     equals `start`. `end` is null exactly when `start` is null.
+     equals `start`: the placement is the empty interval `[start, start)`, and
+     `end − start` is 0 bases covered. htslib's `bam_endpos` gives `start + 1`
+     for these so that they fall into an index bin; that is an indexing need,
+     not an extent, and producers MUST NOT emit it (see Rationale). `end` is
+     null exactly when `start` is null.
    - All three position columns (`start`, `end`, `mate_start`) carry
      `composeq:base` (RFC 0001 rule 5). A producer MAY emit 1-based closed
-     positions when asked (rule 4); `end` has the same value in both
+     positions when asked (RFC 0001 rule 4); `end` has the same value in both
      conventions.
 
-8. **`mate_chrom`, `mate_start`.** The mate locus, a related locus with the `mate_` prefix
-   (RFC 0001 rule 2).
-   - `mate_chrom` is RNEXT. `=` MUST be resolved to the record's own `chrom`;
-     `*` is null. It SHOULD use the same dictionary as `chrom`.
-   - `mate_start` is PNEXT − 1, null for PNEXT 0.
-   - There is no `mate_end`: the mate's CIGAR is not in the record.
+8. **`strand`** is the orientation of the placement: `-` when flag 0x10 is
+   set, `+` when it is clear, null when `start` is null (an unplaced record
+   has no orientation on the reference). It is a projection of `flags` and
+   MUST agree with it; it exists so that an alignment table carries the full
+   RFC 0001 locus set (`chrom`, `start`, `end`, `strand`) that interval
+   kernels and joins key on, without decoding a bitset. Its logical type and
+   physical types follow RFC 0001 rule 9.
 
-### Alignment fields
-
-9. **`flags`** is FLAG as an unsigned integer. The natural value of a bitset is
-   the integer (RFC 0001 rule 17); decoded booleans are a derived
-   representation. Producers SHOULD emit `UInt16`, which is the width SAM
-   defines and BAM stores. Consumers MUST accept `UInt16` and `UInt32`.
-
-10. **`mapping_quality`** is MAPQ as `UInt8`, null for 255 (RFC 0001 rule 11,
+9. **`mapping_quality`** is MAPQ as `UInt8`, null for 255 (RFC 0001 rule 14,
     which names this placeholder). Producers MUST NOT emit 255. A MAPQ of 0 on
     an unmapped read is kept as 0.
 
-11. **`cigar`** is the CIGAR decoded into one element per operation, in
+### Alignment
+
+10. **`cigar`** is the CIGAR decoded into one element per operation, in
     order: `List<Struct<op, len>>`.
     - `op` has the logical type string, restricted to the nine operation
       characters `M`, `I`, `D`, `N`, `S`, `H`, `P`, `=`, `X`. Producers SHOULD
@@ -194,40 +208,54 @@ in the source is null. The conformance suite tests only SAM, BAM and CRAM.
       `CG:B,I` tag and a placeholder of the form `kSmN` in the CIGAR field
       (SAMv1 §4.2.2), producers MUST emit the CIGAR from the `CG` tag and MUST
       NOT emit the placeholder. The consumed `CG` tag MUST NOT appear in
-      `tags` or `tags_raw`. A `CG` tag on a record whose CIGAR is not such a
+      `tags` or `tags_other`. A `CG` tag on a record whose CIGAR is not such a
       placeholder is an ordinary tag.
     - A producer MAY offer the SAM string form as an extra column (rule 1),
       for example `cigar_string`, as a projection of this column. It MUST NOT
       use it in place of `cigar`.
 
-12. **`template_length`** is TLEN as `Int32`, never null. The value `0` is kept
+### Attributes
+
+11. **`flags`** is FLAG as an unsigned integer. The natural value of a bitset is
+   the integer (RFC 0001 rule 20); decoded booleans are a derived
+   representation. Producers SHOULD emit `UInt16`, which is the width SAM
+   defines and BAM stores. Consumers MUST accept `UInt16` and `UInt32`.
+
+12. **`mate_chrom`, `mate_start`.** The mate locus, a related locus with the `mate_` prefix
+   (RFC 0001 rule 2).
+   - `mate_chrom` is RNEXT. `=` MUST be resolved to the record's own `chrom`;
+     `*` is null. It SHOULD use the same dictionary as `chrom`.
+   - `mate_start` is PNEXT − 1, null for PNEXT 0.
+   - There is no `mate_end`: the mate's CIGAR is not in the record.
+
+13. **`template_length`** is TLEN as `Int32`, never null. The value `0` is kept
     (rule 2).
 
 ### Tags
 
-SAM optional fields follow RFC 0001 rules 14–16: a lossless catch-all whose
+SAM optional fields follow RFC 0001 rules 17–19: a lossless catch-all whose
 type does not depend on the file, plus typed fields fixed before the first
 batch.
 
-13. **`tags_raw`** (name TBD, unresolved question 2) is the catch-all: a
+14. **`tags_other`** is the catch-all: a
     `Map<Utf8, Utf8>` from tag name to the SAM text of the tag's type and
     value, `TYPE:VALUE`, for example `"i:42"`, `"Z:chr1,100,+,50M,60,0;"`,
     `"B:C,1,2,3"`, `"H:1AE301"`. The type character is kept so that `H` and
     `B` arrays, and `A` and single-character `Z` values, stay distinct.
     - It holds every tag of the record that is not in the declared set (rule
-      14), in record order. Keys MUST be unique, as SAM requires.
+      15), in record order. Keys MUST be unique, as SAM requires.
     - A record with no such tags has an empty map, not null.
     - BAM integer widths are rendered as SAM text does: every integer type
       `c C s S i I` is written as `i:` and `B` subtypes keep their letter.
     - The column is never null and is always present unless projected away.
 
-14. **`tags`** is a `Struct` with one child per declared tag, named by the tag
-    (RFC 0001 rule 19: source vocabulary keeps its spelling, so `NM`, not
+15. **`tags`** is a `Struct` with one child per declared tag, named by the tag
+    (RFC 0001 rule 22: source vocabulary keeps its spelling, so `NM`, not
     `nm`). Each child is nullable; null means the record does not carry the
     tag. A record that carries none of the declared tags has every child null;
     the struct itself is not null.
     - The declared set and its types MUST be fixed before the first batch (RFC
-      0001 rule 15). It comes from one or more of:
+      0001 rule 18). It comes from one or more of:
       1. a declaration by the caller, as `(tag, SAM type)` pairs such as
          `("NM", "i")`, `("ML", "B:C")`;
       2. a scan of part or all of the input, whose result MUST be visible to
@@ -235,31 +263,31 @@ batch.
       3. the standard tags of the SAMtags specification, with the types it
          gives them.
       A producer MAY declare nothing, in which case `tags` is an empty struct
-      (or omitted by projection) and every tag is in `tags_raw`.
-    - A declared tag never appears in `tags_raw`; the two columns partition
+      (or omitted by projection) and every tag is in `tags_other`.
+    - A declared tag never appears in `tags_other`; the two columns partition
       the record's tags.
     - A tag whose value does not match its declared type MUST be reported as
-      an error (RFC 0001 rules 12 and 15). It MUST NOT become null, and MUST
-      NOT be moved to `tags_raw`. (TBD: whether an integer value under an `f`
-      declaration is a match; unresolved question 3.)
+      an error (RFC 0001 rules 15 and 18). It MUST NOT become null, and MUST
+      NOT be moved to `tags_other`. (TBD: whether an integer value under an `f`
+      declaration is a match; unresolved question 2.)
     - The declaration is a fact about how the stream was produced, not
       something a consumer needs to read it, so it is out of band (RFC 0001
-      rule 22): a producer SHOULD expose the declaration it used, as `(tag,
+      rule 25): a producer SHOULD expose the declaration it used, as `(tag,
       SAM type)` pairs, through a side channel. No field metadata records the
       SAM type code. The typed column's Arrow type is sufficient to tell the
-      cases apart that the type character distinguishes in `tags_raw` (`H` is
+      cases apart that the type character distinguishes in `tags_other` (`H` is
       `Binary`, `B:c` is `List<Int64>`), and a writer that needs the exact
       code takes it from the declaration.
 
-15. **Tag types.** The Arrow type of a declared tag is fixed by its SAM type:
+16. **Tag types.** The Arrow type of a declared tag is fixed by its SAM type:
 
     | SAM type          | Arrow type       | Notes                                                     |
     | ----------------- | ---------------- | --------------------------------------------------------- |
     | `A`               | `Utf8`           | one printable character                                   |
-    | `c C s S i I`     | `Int64`          | one width for all records (RFC 0001 rule 16); covers BAM's [−2³¹, 2³²) |
+    | `c C s S i I`     | `Int64`          | one width for all records (RFC 0001 rule 19); covers BAM's [−2³¹, 2³²) |
     | `f`               | `Float32`        |                                                           |
     | `Z`               | `Utf8`           |                                                           |
-    | `H`               | `Binary`         | hex text decoded to bytes (RFC 0001 rule 17)              |
+    | `H`               | `Binary`         | hex text decoded to bytes (RFC 0001 rule 20)              |
     | `B:c/C/s/S/i/I`   | `List<Int64>`    | subtype unified, as for scalars                           |
     | `B:f`             | `List<Float32>`  |                                                           |
 
@@ -268,29 +296,34 @@ batch.
       matches a `B` integer declaration. `B:f` matches only `B:f`.
     - String and list columns follow RFC 0002 rule 7 for equivalent physical
       types.
-    - `MM` and `ML` are typed as the registry gives them, `Utf8` and
-      `List<Int64>` under the table above (`ML` is `B:C`). They are not
-      decoded: base modifications need SEQ, FLAG and hard-clip information, so
-      their decoded form is a derived representation (RFC 0001 rule 17).
+    - This table is the whole of what the schema says about a tag: its Arrow
+      type follows from its declared SAM type and nothing else. What a tag
+      *means* (that `MM`/`ML` encode base modifications, that `OQ` is a
+      Phred+33 string parallel to QUAL, that `NM` counts mismatches) is the
+      vocabulary of the tools that write it, and the schema does not interpret
+      it. A representation that decodes a tag's meaning (base modifications
+      from `MM`/`ML`, which also need SEQ, FLAG and clipping) is a derived
+      representation (RFC 0001 rule 20), for a later RFC or a producer's
+      option.
 
 ### Metadata
 
 Everything a consumer needs to read an alignment row is in the data (RFC 0001
-rule 20). The stream carries two of RFC 0001's hint keys and defines no new
+rule 23). The stream carries two of RFC 0001's hint keys and defines no new
 ones; the SAM header is out of band.
 
-16. **Schema identity.** Producers SHOULD set `composeq:schema` to
-    `alignment/0.1` (RFC 0001 rule 21).
+17. **Schema identity.** Producers SHOULD set `composeq:schema` to
+    `alignment/0.1` (RFC 0001 rule 24).
 
-17. **Reference sequences.** Producers SHOULD set `composeq:contigs` from the
+18. **Reference sequences.** Producers SHOULD set `composeq:contigs` from the
     `@SQ` lines, in header order, with `name` from `SN` and `length` from `LN`
-    (RFC 0001 rule 21). A producer MAY add `digest`, the GA4GH seqcol digest
+    (RFC 0001 rule 24). A producer MAY add `digest`, the GA4GH seqcol digest
     of the collection, when it can compute it. The other `@SQ` attributes
     (`M5`, `UR`, `AS`, `SP` and the rest) are facts about the source and are
-    out of band (rule 18); they MUST NOT be added to the `composeq:contigs`
+    out of band (rule 19); they MUST NOT be added to the `composeq:contigs`
     objects.
 
-18. **Header.** The SAM header is out of band (RFC 0001 rule 22): it is not put
+19. **Header.** The SAM header is out of band (RFC 0001 rule 25): it is not put
     in the stream's metadata. A producer SHOULD expose, through a side channel
     next to the stream, the header text exactly as read, which is what a
     writer needs for a byte-exact header, and the parsed records: `@HD` as one
@@ -298,25 +331,25 @@ ones; the SAM header is out of band.
     and `@PG` entries keyed by their two-letter attributes and `@CO` entries
     as strings. For CRAM the header is the SAM header stored in the file's
     header container. How the side channel is exposed is outside this RFC
-    (RFC 0001 rule 22).
+    (RFC 0001 rule 25).
 
 ### Mapping from SAM text
 
-19. Records are parsed as SAMv1 defines. Each mandatory field maps to the
+20. Records are parsed as SAMv1 defines. Each mandatory field maps to the
     column in the table above. A field whose value is outside the range the
     specification gives, or whose text does not parse, is an error (RFC 0001
-    rule 12).
+    rule 15).
     - `quality_scores` is decoded from Phred+33. A QUAL character outside
       `!`–`~` is an error.
-    - `RNEXT` of `=` becomes the record's `chrom` (rule 8).
+    - `RNEXT` of `=` becomes the record's `chrom` (rule 12).
     - A SAM text file that carries a `CG` tag with a `kSmN` CIGAR is treated
-      as rule 11 says, the same as BAM.
+      as rule 10 says, the same as BAM.
     - Tags are parsed as `TAG:TYPE:VALUE`. In SAM text an `i` value has no
       width; it is an error if it does not fit `Int64`.
 
 ### Mapping from BAM
 
-20. BAM records map as follows.
+21. BAM records map as follows.
     - `refID` −1 → `chrom` null; otherwise the `@SQ` name at that index, or the
       dictionary index itself when `chrom` is a dictionary.
     - `pos` −1 → `start` null; otherwise `start = pos`. The same for
@@ -324,30 +357,27 @@ ones; the SAM header is out of band.
       `refID` is simply the same name; there is no `=` in BAM.
     - `mapq` 255 → null.
     - `n_cigar_op` 0 → `cigar` null. Each packed `uint32` gives `op = code &
-      0xF` and `len = code >> 4`. Rule 11 applies for `CG`.
+      0xF` and `len = code >> 4`. Rule 10 applies for `CG`.
     - `l_seq` 0 → `sequence` and `quality_scores` null. Otherwise `sequence` is
       the 4-bit encoding decoded to `=ACMGRSVTWYHKDBN`, and `quality_scores` is
       null if every quality byte is `0xFF`, else the bytes as stored. Producers
       MUST check `l_seq` before treating an empty quality slice as absent;
       some libraries return the same empty slice for both (noodles does).
     - Tags are decoded from the binary aux fields. Integer widths are unified
-      (rule 15); `tags_raw` renders them as rule 13 says.
+      (rule 16); `tags_other` renders them as rule 14 says.
 
 ### Mapping from CRAM
 
-21. CRAM decoding needs the reference sequences for reference-based records.
-    How a producer locates them (an `UR` attribute, a `REF_PATH` or `REF_CACHE`
-    setting, or a caller-supplied reference) is the producer's concern and out
-    of scope here. Once decoded to a SAM-equivalent record, the mapping of
-    rules 19 and 20 applies, with these additions:
-    - `MD` and `NM` MAY be absent from a CRAM record and recomputed by the
-      decoder. A producer MUST NOT add a recomputed `MD` or `NM` to `tags` or
-      `tags_raw` unless the caller asks for it, because the schema represents
-      what the record carries, not what could be derived from the reference.
-      (TBD; see unresolved question 5.)
-    - A record without a name is unresolved question 4.
-    - CRAM keeps each tag's BAM integer width in its tag dictionary; it is
-      unified as in BAM.
+22. CRAM is decoded to SAM-equivalent records by the producer, which needs
+    the reference sequences; how it finds them is its concern. Once decoded,
+    rules 20 and 21 apply. Two things a CRAM decoder may do are facts about
+    the source, not about this schema, and a producer SHOULD state them out
+    of band (RFC 0001 rule 25) rather than have the schema decide them: it may
+    generate read names when the file stores none (the decoder's names are
+    then not in the source, and whether `name` carries them or is null is
+    the producer's choice, stated), and it may recompute `MD` and `NM`
+    (whether they appear in `tags` is likewise stated). CRAM keeps each tag's
+    BAM integer width in its tag dictionary; widths are unified as in BAM.
 
 ## Rationale and alternatives
 
@@ -361,7 +391,7 @@ predecessor SeQuiLa moved away from SAM names once. ADAM made the same move
 `mate_chrom`, `mate_start`, `template_length`) are datafusion-bio-formats' as
 well, which makes it the only member project with nothing to rename.
 
-**Placeholders as null, including SEQ `*`.** RFC 0001 rule 11 decides this.
+**Placeholders as null, including SEQ `*`.** RFC 0001 rule 14 decides this.
 The one case that needed a decision was SEQ, which oxbow and
 datafusion-bio-formats both emit as `""`. `""` would conflate "secondary
 record whose sequence was dropped" with "empty read", and would make
@@ -370,7 +400,7 @@ recommends, visible in a filter.
 
 **TLEN kept as 0.** TLEN 0 means both "unavailable" and "single-segment
 template", and the specification does not call it a placeholder. RFC 0001 rule
-11 keeps community placeholders as values; a null would need a rule the
+14 keeps community placeholders as values; a null would need a rule the
 specification does not give.
 
 **`end` equal to `start` for zero span.** The alternative, used by htslib's
@@ -380,7 +410,7 @@ That is an indexing convenience, and it makes `end - start` claim a reference
 span of one base that the record does not have. RFC 0001 rule 3 says `end -
 start` is the length and that an empty interval has `start == end`. Region
 queries on placed unmapped reads are a producer concern, since the index
-already finds them. This is unresolved question 6.
+already finds them.
 
 **RNEXT `=` resolved to the name.** `=` is a compression of the text format;
 BAM has no `=`, it stores a refID. Resolving it makes `mate_chrom == chrom`
@@ -395,10 +425,10 @@ converter never set `secondaryAlignment`. GA4GH replaced 0x1/0x40/0x80 with
 lossless; booleans are a view, and belong to the derived-representations RFC.
 
 **CIGAR decoded (the key open decision).** This is the case where RFC 0001
-rule 17 reopens a choice the prior art made by habit. The string is a text
+rule 20 reopens a choice the prior art made by habit. The string is a text
 serialization of a list of (operation, length) pairs, the same kind of thing
 as Phred+33. BAM stores the pairs as packed integers; the text exists only for
-SAM. Decoding needs nothing but the field and involves no choices, so rule 17
+SAM. Decoding needs nothing but the field and involves no choices, so rule 18
 says the base schema holds the decoded form.
 
 - **For the string:** every Arrow and SQL reader emits it; every tool and user
@@ -420,7 +450,7 @@ a lookup and a consumer read it as either a code or a character. Packed
 `uint32` (datafusion-bio-formats' `Binary` option, duckhts' `UINTEGER[]`) is
 the BAM encoding, not a natural value, and stays an extra column at most.
 
-**Tags: struct plus map.** RFC 0001 rules 14–16 fix the pattern. What this RFC
+**Tags: struct plus map.** RFC 0001 rules 17–19 fix the pattern. What this RFC
 adds:
 
 - **The map value keeps the type character.** duckhts' map stores only the
@@ -428,24 +458,24 @@ adds:
   and a `Z` string of comma-separated numbers. ADAM dropped the type character
   in its first design and had to restore it (adam#92), and still cannot tell
   `H` from `B:c` on the way out. Keeping `TYPE:VALUE` costs two bytes per tag.
-- **Partition, not duplication.** Holding every tag in `tags_raw` as well as
+- **Partition, not duplication.** Holding every tag in `tags_other` as well as
   in `tags` would make the catch-all lossless regardless of declarations, at
   the cost of storing every declared tag twice, and the declared tags are the
   ones that matter for size (`ML`, `MM`, kinetics arrays). The declaration is
-  visible to the caller (rule 14), so what was typed is known.
+  visible to the caller (rule 15), so what was typed is known.
 - **Integers to `Int64`.** The width of a tag varies from record to record by
   specification (SAMv1 §4.2.4) and from writer to writer (PacBio `ip`/`pw` as
   `B,C` or `B,S`); oxbow #107/#108 found this the hard way. `Int32` with an
   error on overflow (datafusion-bio-formats) rejects valid `I` values;
   `UInt32` rejects negative ones. `Int64` covers the whole BAM range.
 - **`H` as `Binary`.** The hex string is an encoding of bytes (RFC 0001 rule
-  17). No surveyed reader decodes it; none gave a reason not to.
+  20). No surveyed reader decodes it; none gave a reason not to.
 - **Error on type mismatch.** oxbow and duckhts return null here, giving null
-  a second meaning, which RFC 0001 rule 12 forbids. The relaxed mode in
+  a second meaning, which RFC 0001 rule 15 forbids. The relaxed mode in
   Future possibilities is the escape hatch.
 - **Top-level columns per tag** (datafusion-bio-formats, duckhts,
   duckdb-miint, SeQuiLa) collide with core names and with DuckDB's
-  case-insensitive identifiers. RFC 0001 rule 15 nests them.
+  case-insensitive identifiers. RFC 0001 rule 18 nests them.
 - **A typed union map** (GA4GH `Attributes`) would need no declaration, but
   no Arrow reader uses a union, engine support is uneven, and the width
   problem returns inside the union.
@@ -453,19 +483,33 @@ adds:
 **MM/ML kept raw.** Decoding base modifications needs SEQ, FLAG (0x10 reverses
 the walk) and hard clips, and has normalization choices (implicit versus
 explicit skips, `MN` staleness checks). That is the definition of a derived
-representation in RFC 0001 rule 17. pysam's `modified_bases` is the model for
+representation in RFC 0001 rule 20. pysam's `modified_bases` is the model for
 the later RFC.
 
 **One table for every record kind.** SRA splits primary, secondary and
 unaligned records into separate tables; GenomicAlignments' `readGAlignments`
-drops unmapped reads. One table keeps rule 18's one-row-per-record promise, and
+drops unmapped reads. One table keeps RFC 0001 rule 21's one-row-per-record promise, and
 a filter on `flags` reproduces any of the splits.
 
-**No `strand` column.** RFC 0001 rule 1 names `strand` for records with an
-orientation, and an alignment has one, in bit 0x10 of `flags`. A `strand`
-column would be a projection of `flags`, present for convenience and for
-interval kernels that expect the RFC 0001 locus set. This draft leaves it
-out to keep every value in one place, and raises it as unresolved question 7.
+**A `strand` column, as a projection of `flags`.** An alignment has an
+orientation, in bit 0x10 of `flags`, and strand is a property of the
+placement, which is part of the type. Without the column an alignment table is
+the one locus table in the series on which a join or a kernel keyed on
+`chrom, start, end, strand` needs a flag decode first. The cost is one byte
+per row, dictionary-encoded, and a value that could disagree with `flags`;
+rule 8 forbids the disagreement. An earlier draft left it out to keep every
+value in one place.
+
+**Tags typed, not interpreted.** An earlier draft decoded `MM`/`ML` by
+their registry meaning and asked whether `OQ` and the other per-base Phred
+strings should be decoded like QUAL. The SAM tag namespace is what aligners
+and callers emit, standardized only by a registry that grows (`MN` in 2024),
+and a schema that interprets individual tags takes on that registry's upkeep.
+Rule 16 stops at the SAM type: a tag's Arrow type follows from `i`, `Z`,
+`B:C` and so on, and what the value means is for the producer or a later RFC.
+The same line applies to CRAM (rule 22): what a decoder generates or
+recomputes is a fact about the source, stated out of band, not a case the
+schema adjudicates.
 
 **Doing nothing.** The member projects keep their current schemas. Users who
 combine FASTQ and uBAM, or who move between oxbow and polars-bio, keep writing
@@ -495,7 +539,7 @@ this RFC leans on:
   support that rebuilds the header from that metadata. CRAM always adds
   computed `MD` and `NM`. This RFC takes its names, its registry as a
   declaration source, and the shape of its header metadata for the side
-  channel of rule 18, and differs on placeholders,
+  channel of rule 19, and differs on placeholders,
   integer widths, nesting, and the computed CRAM tags.
 - **Exon / biobear** (inactive since 2025). Descriptive names, `flag` as
   `Int32`, `quality_score` as decoded `List<Int64>` (the closest Arrow
@@ -505,7 +549,7 @@ this RFC leans on:
   literally; 56 standard tags as typed columns with `BIGINT` for every integer
   width and NULL on a type mismatch; `AUXILIARY_TAGS` as `MAP(VARCHAR,
   VARCHAR)` of the value text without the type character; raw header text in
-  Parquet metadata on export. Its map is the model for `tags_raw`.
+  Parquet metadata on export. Its map is the model for `tags_other`.
 - **duckdb-miint.** `reference`/`position`/`stop_position`, eleven fixed
   Bowtie2 tag columns, decoded quality on request, `=` kept. Its docs note
   that decoding `reference` to a name hides BAM refIDs, which the dictionary
@@ -517,7 +561,7 @@ this RFC leans on:
 - **GA4GH schemas** (retired 2018) and **Google Genomics API v1.** `CigarUnit`
   with an operation enum and length; `Attributes` as a map of typed unions.
   Google's import documented what it lost: tag types, `@CO`, `@SQ` order, and
-  the placement of unmapped reads. Rules 3, 11 and 13 avoid each of these.
+  the placement of unmapped reads. Rules 16, 19, 7 and 3 avoid each of these.
 - **pysam.** 0-based `reference_start`, exclusive `reference_end`,
   `cigartuples` with BAM codes, `query_qualities` as uint8 or None,
   `modified_bases` for MM/ML. The closest library-level match for this
@@ -553,7 +597,7 @@ this RFC leans on:
   - set `end = start` instead of `start + 1` for zero-span records in 0-based
     mode;
   - report an error instead of null for a tag that fails to parse or does not
-    match its declaration; add `tags_raw`; decode `H` to `Binary`;
+    match its declaration; add `tags_other`; decode `H` to `Binary`;
   - attach schema metadata (`composeq:schema`, `composeq:contigs`), which it
     does not do today, and expose the header text, the parsed header records
     and the tag declaration through a side channel, as it already exposes
@@ -571,10 +615,10 @@ this RFC leans on:
     `binary_cigar` option becomes an extra column;
   - `chrom`: emit a dictionary over `@SQ` (recommended, not required);
   - tags: move the requested tags into a `tags` struct, widen integers to
-    `Int64`, add `tags_raw`, and report an error instead of a null or a `Utf8`
+    `Int64`, add `tags_other`, and report an error instead of a null or a `Utf8`
     fallback on a type mismatch; make the inferred declaration deterministic
     and visible;
-  - CRAM: stop adding computed `MD`/`NM` by default (pending question 5);
+  - CRAM: state out of band whether computed `MD`/`NM` were added (rule 22);
   - replace `bio.coordinate_system_zero_based` with `composeq:base`, and
     `bio.bam.*` with `composeq:contigs` for `@SQ` and a side channel for the
     rest of the header, or emit both during a transition (RFC 0001 unresolved
@@ -621,23 +665,25 @@ the RFC 0001 checks for position columns, they cover:
   value in the same column;
 - `B` arrays of each subtype (`c C s S i I f`) declared and undeclared, giving
   `List<Int64>`/`List<Float32>` and `"B:c,…"` text respectively;
-- an `H` tag decoded to `Binary`, and as `"H:…"` in `tags_raw`;
-- an `A` tag and a one-character `Z` tag, distinct in `tags_raw`;
+- an `H` tag decoded to `Binary`, and as `"H:…"` in `tags_other`;
+- an `A` tag and a one-character `Z` tag, distinct in `tags_other`;
 - a tag declared with the wrong type (`NM` declared `Z`, `MD` declared `i`):
-  the read fails; the same file with no declaration: both tags in `tags_raw`;
+  the read fails; the same file with no declaration: both tags in `tags_other`;
 - lowercase and `X`/`Y`/`Z` vendor tags (`zm:i`, `rq:f`, `XS:i`) undeclared in
-  `tags_raw` and declared by the caller in `tags`;
+  `tags_other` and declared by the caller in `tags`;
 - `MM`/`ML` from the registry declaration, kept as `Utf8` and `List<Int64>`;
 - secondary (0x100) and supplementary (0x800) records in the same table as the
   primary, in file order, with the supplementary hard-clipped (`H` ops at
   both ends, `sequence` shorter than the query);
-- a reverse-strand record (0x10) with `sequence` as stored, not re-oriented;
-- a record with no tags: `tags` children all null, `tags_raw` an empty map;
+- a reverse-strand record (0x10) with `sequence` as stored, not re-oriented,
+  and `strand` `-`; a forward record with `strand` `+`; an unmapped record with
+  `strand` null whatever 0x10 says;
+- a record with no tags: `tags` children all null, `tags_other` an empty map;
 - a uBAM file, concatenable with an RFC 0002 FASTQ table after projection; a
   header with no `@SQ`;
 - header fixtures: `@SQ` → `composeq:contigs` in order, without `M5` or `UR`
   in the objects; `@RG`, `@PG` and `@CO` absent from the stream's metadata
-  (the side channel of rule 18 is not an Arrow IPC fixture and is checked by
+  (the side channel of rule 19 is not an Arrow IPC fixture and is checked by
   the producer's own tests);
 - error cases: QUAL length differs from SEQ; a QUAL character outside `!`–`~`;
   an `i` value that does not fit `Int64`; an unknown CIGAR operation; invalid
@@ -652,11 +698,11 @@ the RFC 0001 checks for position columns, they cover:
   the list a kernel output.
 - **Declarations are too awkward**, so every producer scans by default, the
   scan result is ignored, and `tags` becomes file-dependent in practice while
-  `tags_raw` carries most of the data as text. RFC 0001 lists this risk; it
+  `tags_other` carries most of the data as text. RFC 0001 lists this risk; it
   bites hardest here, because SAM has no header for tags.
 - **Partitioning tags across two columns** turns out to be the wrong choice:
   users who declare a few tags and later want the rest have to re-read the
-  file, and would have preferred `tags_raw` to be complete.
+  file, and would have preferred `tags_other` to be complete.
 - **Null placeholders break round trips** in a way writers cannot recover: for
   example a writer cannot tell a null `mapping_quality` (was 255) from a MAPQ
   the pipeline dropped, and so emits 255 for both. That is the intended
@@ -673,31 +719,13 @@ the RFC 0001 checks for position columns, they cover:
    list stands: is `op` a dictionary over characters, a bare `UInt8` code, or
    both as equivalent physical types? Is `len` `UInt32` or `Int64` like other
    integers?
-2. **The name of the catch-all column.** `tags_raw`, `tags_text`,
-   `other_tags`, or `tags` for the map and `tags_typed` for the struct?
-3. **Numeric tolerance.** Is an integer value under an `f` declaration a match
+2. **Numeric tolerance.** Is an integer value under an `f` declaration a match
    (oxbow accepts 8- and 16-bit integers there, because some writers emit
    `i:0` for a float tag)? Is a `B:f` value under an integer `B` declaration
    an error?
-4. **CRAM records without names.** The CRAM decoder is expected to generate
-   names. Should `name` carry the generated name, which is not in the file,
-   or null, which RFC 0001 rule 11 would suggest?
-5. **CRAM computed `MD`/`NM`.** Rule 21 forbids adding them by default. Is
-   there a way for a producer to signal that they were computed, so that a
-   caller can opt in without losing the distinction? datafusion-bio-formats
-   adds them always.
-6. **`end` for zero-span records:** `start` (this draft) or `start + 1`
-   (htslib `bam_endpos`, oxbow)?
-7. **A `strand` column.** Should the base schema include `strand` as a
-   projection of flag 0x10, so that alignments carry the full RFC 0001 locus
-   set for interval kernels?
-8. **Registry versioning.** The SAMtags registry changes (`MN` was added in
+3. **Registry versioning.** The SAMtags registry changes (`MN` was added in
    2024). When a producer declares from the registry, how is the registry
-   version recorded in the out-of-band declaration (rule 14)?
-9. **Per-base string tags** (`OQ`, `E2`, `U2`, `BQ`, `Q2`). They are Phred+33
-   strings parallel to QUAL. Should the registry declaration decode them to
-   `List<UInt8>` like `quality_scores`, by the same argument as rule 6, or
-   keep them as `Z`?
+   version recorded in the out-of-band declaration (rule 15)?
 
 ## Future possibilities
 
@@ -710,7 +738,7 @@ the RFC 0001 checks for position columns, they cover:
   Execution workstream and are the main consumers of the decoded `cigar`.
 - **Relaxed decoding.** The opt-in mode from RFC 0001 and RFC 0002's Future
   possibilities, in which a tag that fails its declaration becomes null with
-  the output marked as relaxed. It is the escape hatch for rule 14's error.
+  the output marked as relaxed. It is the escape hatch for rule 15's error.
 - **Writing.** The inverse mapping: how a table in this schema becomes SAM,
   BAM or CRAM, including when `name` is null, how `=` is reintroduced, how
   integer widths are chosen on output (from the out-of-band declaration, or

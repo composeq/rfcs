@@ -18,10 +18,12 @@ into a signal: **event rasterization**, which maps each record to a set of
 end, fragment midpoint, or full span), and **grid aggregation**, which reduces
 contributions, or any interval table, onto a grid of bins (the input intervals
 themselves, uniform reference bins, or caller-supplied intervals) with a named
-aggregate. The RFC fixes the rules that tools disagree on today: which records
-count, whether deletions and introns are covered, where a reverse read's 5′
-end is, how a Tn5 shift moves each end, what happens at contig edges, what an
-empty bin looks like, and which of two "means" is meant. Outputs are the RFC
+aggregate. The RFC fixes the rules that tools disagree on today: whether
+deletions and introns are covered, where a reverse read's 5′ end is, what a
+shift does to each end, what happens at contig edges, what an empty bin looks
+like, and which of two "means" is meant. Which records take part is the
+caller's filter, applied before the operation, and which shift a protocol
+wants is the caller's knowledge; both are recorded, not ruled. Outputs are the RFC
 0004 signal forms (interval runs, dense windows) plus two sparse forms defined
 here (points and boundary deltas). The contract is the Arrow stream.
 
@@ -71,72 +73,55 @@ RFC 2119 / RFC 8174.
 
 2. **Input tables** use the RFC 0001 locus columns (rule 1): `chrom`, `start`,
    `end` and, when present, `strand`, in the canonical 0-based half-open
-   convention (rule 3). An implementation MUST reject an input whose position
-   columns are labeled `composeq:base = "1"` on `start` (rule 5) unless it
+   convention (RFC 0001 rule 3). An implementation MUST reject an input whose
+   position columns are labeled `composeq:base = "1"` on `start` (RFC 0001
+   rule 5) unless it
    converts first. Alignment inputs are RFC 0006 tables and additionally use
-   `flags`, `cigar` (`List<Struct<op, len>>`), `mapping_quality` and
-   `template_length`. Signal inputs are RFC 0004 interval tables
+   `flags`, `cigar` (`List<Struct<op, len>>`) and `template_length`. Signal
+   inputs are RFC 0004 interval tables
    (`chrom, start, end, value`).
 
 3. **Contig lengths** are required by both operations. They come from the
-   input's `composeq:contigs` schema metadata (RFC 0001 rule 21) or from the
+   input's `composeq:contigs` schema metadata (RFC 0001 rule 24) or from the
    caller. A record on a contig not in the list MUST be dropped and the
    number of dropped records SHOULD be reported. If neither source names a
    length, an implementation MUST refuse rather than guess.
 
 ### A. Event rasterization
 
-4. **Definition.** Event rasterization maps each qualifying input record to
-   zero or more **contributions** `(chrom, pos, strand, weight)` under one
-   position rule, then sums weights per `(chrom, pos, strand)`. Its output is
-   a sparse table (§C).
+4. **Definition.** Event rasterization maps each input record to zero or
+   more **contributions** `(chrom, pos, strand, weight)` under one position
+   rule, then sums weights per `(chrom, pos, strand)`. Its output is a sparse
+   table (§C). Which records take part is not the operation's concern: a
+   caller that wants only some of them (mapped, primary, non-duplicate,
+   above a mapping quality) filters the input table first, as it would before
+   any other operation. The predicate conventionally used for alignments, and
+   the defaults quadrat, mosdepth and polars-bio give it, are recorded in the
+   Rationale so that two pileups can be compared knowingly; they are not
+   rules here. One exception is structural, not a filter: a record with flag
+   `0x4` set contributes nothing under any rule, whatever the caller passed.
+   RFC 0006 lets a *placed* unmapped read keep `chrom` and `start` (its
+   rules 3 and 7), but that placement is its mate's, not an alignment, and
+   rasterizing it would count a read that aligned nowhere.
 
-5. **Record filter.** Applied before any position is computed. The filter has
-   these parameters, with these defaults. The defaults are quadrat's.
-   - `exclude_flags`, default `0xF04` (unmapped `0x4`, secondary `0x100`,
-     QC-failed `0x200`, duplicate `0x400`, supplementary `0x800`). A record
-     with any of these bits set is skipped. An unmapped record MUST be skipped
-     whatever the mask says. This default is stricter than mosdepth's and
-     polars-bio's `0x704`, which keep supplementary records; see Rationale.
-   - `require_flags`, default `0`. A record lacking any of these bits is
-     skipped. A mask that shares a bit with `exclude_flags`, or asks for
-     `0x4`, is an error. `require_flags = 0x40` (first in pair) is the way to
-     count each pair once under `five_prime` or `three_prime`.
-   - `min_mapping_quality`, default `0`. MAPQ is null when the source holds
-     255 (RFC 0006); a null MAPQ passes a threshold of `0` and fails any
-     higher one. (TBD: quadrat compares 255 as a number; this draft follows
-     RFC 0001 rule 11 instead.)
-   - `min_template_length`, default `0`, and `max_template_length`, default
-     unbounded, compared against `|template_length|`. A `min` above 0 also
-     skips every record whose template length is 0.
-   - For non-alignment inputs the filter does not apply, and an
-     implementation MUST ignore it rather than fail.
-
-6. **Record span.** For an alignment, `start` is the leftmost aligned
+5. **Record span.** For an alignment, `start` is the leftmost aligned
    reference base and `end` one past the rightmost, as RFC 0006 defines them:
    soft and hard clips are outside the span; `D` and `N` operations are inside
    it. For an interval input, `start` and `end` are taken as given. A record's
    **5′ end** is `start` on the forward strand and `end − 1` on the reverse
    strand (flag `0x10`, or `strand = "-"`); its **3′ end** is the other one. A
-   record with null `strand` is treated as forward.
+   record with null or `?` `strand` is treated as forward.
 
-7. **Shifts.** `start_shift` and `end_shift`, default `0`, are added to
+6. **Shifts.** `start_shift` and `end_shift`, default `0`, are added to
    `start` and `end` respectively **before** a position is taken. Therefore
    `start_shift` moves a forward record's 5′ end and a reverse record's 3′
    end; `end_shift` moves a reverse record's 5′ end and a forward record's 3′
    end. Shifts are permitted under `five_prime` and `three_prime` only; under
-   `midpoint` and `span` a nonzero shift is an error.
+   `midpoint` and `span` a nonzero shift is an error. Which shift a protocol
+   calls for (the Tn5 offsets of ATAC-seq, a fragment-end correction) is the
+   caller's knowledge, not this RFC's; the Rationale works one example.
 
-   *Tn5 example.* Under `five_prime`, `start_shift = 4, end_shift = -4` places
-   a forward read's insertion at `start + 4` and a reverse read's at
-   `end − 1 − 4 = end − 5`. Both land on the central base of the 9 bp
-   duplication, so the two reads that flank one insertion report the same
-   position. The widely used "`+4/−5`" of ArchR and SnapATAC2 is
-   `end_shift = -5` here, which puts the reverse-read estimate one base left
-   of the center (TBD: confirm against ArchR's 1-based arithmetic; see
-   Unresolved questions).
-
-8. **Position rules.** Exactly one of:
+7. **Position rules.** Exactly one of:
    - `five_prime`: one contribution at the 5′ end, after shifts.
    - `three_prime`: one contribution at the 3′ end, after shifts.
    - `midpoint`: one contribution per **fragment**, taken from the one record
@@ -147,7 +132,7 @@ RFC 2119 / RFC 8174.
      the lower of the two central bases when the length is even. A record
      whose `template_length` is zero, negative or null contributes nothing;
      an unpaired record therefore never does. `midpoint` is always
-     unstranded (rule 10).
+     unstranded (rule 9).
    - `span`: one contribution of the record's weight at every base in
      `[start, end)`. Deletions (`D`) are covered. Skipped reference (`N`) is
      handled by `spliced`:
@@ -162,11 +147,12 @@ RFC 2119 / RFC 8174.
    Implementations MUST emit `span` contributions in the boundary-delta form
    (§C, form c) or in a form that integrates to it exactly.
 
-9. **Weight.** Every contribution carries a weight. It is `1` unless the input
-   has a `weight` column (TBD: name) or the caller names one, in which case it
-   is that record's value. A null weight contributes nothing.
+8. **Weight.** Every contribution carries a weight. It is `1` unless the
+   caller names a column of the input to take it from, in which case it is
+   that record's value in that column. No column name is implied by default.
+   A null weight contributes nothing.
 
-10. **Strand.** With `stranded = true` each contribution goes on the strand of
+9. **Strand.** With `stranded = true` each contribution goes on the strand of
     the record that produced it (`+` for forward, `-` for reverse), so the
     output has a `strand` column with two tracks. With `stranded = false` both
     strands pool into one track and the output has no `strand` column. The
@@ -174,15 +160,14 @@ RFC 2119 / RFC 8174.
     `stranded = true` is an error: the positive-TLEN mate is nearly always the
     forward one, so a strand split would say nothing about the fragment.
 
-11. **Overlapping mates.** Two records of one pair that cover the same base
+10. **Overlapping mates.** Two records of one pair that cover the same base
     are counted twice under `span`, and each mate contributes under
     `five_prime` and `three_prime`. This is bedtools' and `samtools depth`'s
-    behavior, not mosdepth's or `mpileup`'s. A `mate_overlap = "once"` option
-    MAY be offered; when it is, the deduplicated base is counted on the mate
-    with the lower `start` (TBD: or the first in pair?), and its use MUST be
-    reported with the other parameters (rule 24).
+    behavior, not mosdepth's or `mpileup`'s; counting a pair's overlap once is
+    a different operation (see Future possibilities), not an option of this
+    one.
 
-12. **Bounds.** A contribution whose position lies outside `[0, length)` of
+11. **Bounds.** A contribution whose position lies outside `[0, length)` of
     its contig, including one moved there by a shift, is dropped, not clamped,
     and the count of dropped contributions SHOULD be reported. `span`
     instead clips to the contig: a record ending on or past the contig's
@@ -190,36 +175,37 @@ RFC 2119 / RFC 8174.
     contributes nothing, and a skipped run's events are clipped the same way.
     After clipping, the deltas on every contig sum to zero.
 
-13. **Scaling.** `scale_factor`, default `1.0`, multiplies every aggregated
+12. **Scaling.** `scale_factor`, default `1.0`, multiplies every aggregated
     value exactly once, after accumulation and after grid aggregation if §B
     follows. It MUST NOT be applied to the deltas of form (c): form (c) always
     encodes the unscaled signal, so a consumer that integrates it reads the
-    unscaled values correctly without any metadata (RFC 0001 rule 20). A
+    unscaled values correctly without any metadata (RFC 0001 rule 23). A
     producer asked to scale either integrates before emitting or reports the
-    factor with the other parameters (rule 24) for the consumer to apply.
+    factor with the other parameters (rule 23) for the consumer to apply.
 
 ### B. Grid aggregation
 
-14. **Definition.** Grid aggregation takes an **input** table of intervals
-    with a value, which may be the output of §A, an RFC 0004 interval table, or
-    any interval table with a named value column, and a **grid**, and emits
+13. **Definition.** Grid aggregation takes an **input** table of intervals
+    with a column `value` (the output of §A, an RFC 0004 interval table, or
+    any interval table in which the caller has named a column `value`), and
+    a **grid**, and emits
     one row per grid cell with one or more aggregates of the input intervals
     that overlap the cell.
 
-15. **Grids.** One of (names from GIQL #246):
+14. **Grids.** One of (names from GIQL #246):
     - `self`: the cells are the maximal intervals on which the set of
       overlapping input intervals is constant, i.e. the output of
       `DISJOIN(input)`. Cells where no input interval lies are not emitted.
       This is bedtools `genomecov -bg`, mosdepth per-base runs and pyranges
       `coverage_ranges`.
-    - `reference`: a tiling as RFC 0003 rule 25 defines it: uniform bins of
+    - `reference`: a tiling as RFC 0003 rule 11 defines it: uniform bins of
       width `bin_size` on every contig from 0, the last bin truncated at the
       contig length and kept, rows in contig order. This is cooler's bin
       table, bioframe `binnify` and deepTools' tiling. The cell table is
       `chrom, start, end`, and the row number identifies the bin; it MAY
       carry that number as a `bin_id` column (`Int64`). The width of a bin
       is `end − start` on its row; a consumer MUST NOT need `bin_size` from
-      anywhere else to read the table (RFC 0001 rule 20).
+      anywhere else to read the table (RFC 0001 rule 23).
     - `fixed`: a caller-supplied interval table, in the caller's row order,
       possibly overlapping and unsorted. Every cell is emitted, in input
       order, with `grid_index` (`Int64`, the 0-based row index of the cell in
@@ -227,15 +213,15 @@ RFC 2119 / RFC 8174.
       repeat. This is bedtools `map`, bioframe `coverage`/`count_overlaps`,
       and UCSC `bigWigAverageOverBed` without BED12 blocks.
 
-16. **Membership.** An input interval `[s, e)` is a member of cell `[a, b)`
+15. **Membership.** An input interval `[s, e)` is a member of cell `[a, b)`
     iff `max(s, a) < min(e, b)`; its **overlap length** is
     `min(e, b) − max(s, a)`. An empty input interval (`s == e`) is a member of
     no cell. A point from form (b) is the interval `[pos, pos + 1)`.
 
-17. **Aggregates.** An implementation MUST offer the first five and SHOULD
+16. **Aggregates.** An implementation MUST offer the first five and SHOULD
     offer the summary. Names are fixed, and each aggregate is emitted under
     its own name as the column name, so that which statistic a column holds
-    is in the data (RFC 0001 rule 20):
+    is in the data (RFC 0001 rule 23):
 
     | Name | Definition over members of a cell | Type |
     | --- | --- | --- |
@@ -270,7 +256,7 @@ RFC 2119 / RFC 8174.
     summary is nested inside another column it is the struct
     `Struct<bases_covered, min, max, sum, sum_squares>` with these types.
 
-18. **Derived statistics.** These are computed from the summary, not stored
+17. **Derived statistics.** These are computed from the summary, not stored
     beside it unless asked for. An implementation that emits one MUST use
     its name as the column name, and MUST NOT expose a bare `mean`, which
     RFC 0004 rule 13 rejects as a name:
@@ -282,24 +268,29 @@ RFC 2119 / RFC 8174.
     | `std` | `sqrt(sum_squares / n − (sum / n)²)`, `n = bases_covered`; null when `n = 0` |
     | `coverage_frac` | `bases_covered / (b − a)` (UCSC `coverage`; named to avoid this RFC's `coverage` count) |
 
-19. **Per-base values for `summary`.** When the input is a run table from §A
-    or RFC 0004, every base in `[s, e)` has value `value`. When the input is
-    a general interval table, overlapping members are summed per base first
-    (depth), i.e. `summary` is computed over the `self`-grid `sum` of the
-    input. An implementation MUST document that it does this.
+18. **`summary` needs disjoint input.** The UCSC summary is defined over
+    per-base values, so its input is a table whose intervals do not overlap
+    within a strand and whose `value` is the value at every base of the
+    interval: the output of §A, an RFC 0004 interval table from a bigWig, or
+    any form (a) table. A general interval table, where members overlap, has
+    no per-base value until one is chosen; the caller makes it disjoint first
+    (grid aggregation with the `self` grid and `sum` gives per-base depth)
+    and then takes `summary` of the result. An implementation MUST reject
+    `summary` over an input it cannot show to be disjoint rather than
+    choosing a reduction for the caller.
 
 ### C. Output forms
 
-20. **Four forms.** An implementation MUST emit (a) and SHOULD emit the others
-    on request. All carry the RFC 0001 locus columns and labels (rule 5) and
-    MAY carry `strand` (rule 10).
+19. **Four forms.** An implementation MUST emit (a) and SHOULD emit the others
+    on request. All carry the RFC 0001 locus columns and labels (its rule 5) and
+    MAY carry `strand` (rule 9).
     - **(a) Interval runs**: the RFC 0004 interval form `chrom, start, end,
       value[, strand]`, with `value` constant on `[start, end)`, runs maximal
       (adjacent runs with equal value and strand MUST be merged), sorted by
       `chrom, start`, non-overlapping within a strand, and **zero-valued runs
       absent**. Canonical for sparse output and the form the oracle compares.
       `value` is the one statistic §A produces, the summed weight at each
-      base (rule 9); §B output never uses the name `value` (rule 21).
+      base (rule 8); §B output never uses the name `value` (rule 20).
     - **(b) Points**: `chrom, pos[, strand], value`, one row per position with
       a nonzero value, sorted. Canonical for `five_prime`, `three_prime` and
       `midpoint`. Equivalent to (a) with `start = pos, end = pos + 1`.
@@ -308,33 +299,37 @@ RFC 2119 / RFC 8174.
       value at base `p` is the sum of `delta` over rows with the same `chrom`
       and `strand` and `pos ≤ p`; form (a) is the maximal runs of that
       function with zero runs dropped. Each contig's deltas MUST sum to zero
-      (rule 12), and the deltas are never scaled (rule 13). Canonical for
+      (rule 11), and the deltas are never scaled (rule 12). Canonical for
       `span` before integration (quadrat's `coverage_deltas`); it is the GIQL
       #246 sweep-line intermediate.
-    - **(d) Dense per-window**: the RFC 0004 dense window form, obtained by
-      slicing (a) with RFC 0008 for a batch of windows. Every base of a window
-      has a slot.
+    - **(d) Dense per-window**: the RFC 0004 dense summary form (or, for the
+      summed weight of §A at base resolution, its dense window form): §B run
+      with a `fixed` grid of equal-width cells, laid out one row per window
+      with the cells as list elements (RFC 0004 rule 16). Slicing (RFC 0008)
+      produces the base-resolution case from form (a) and nothing coarser;
+      binned windows are this RFC's. Every cell of a window has a slot.
 
-21. **Grid cells.** §B output is one row per grid cell: under `self`, form
-    (a) with the aggregate's name (rule 17 or 18) in place of `value`; under
+20. **Grid cells.** §B output is one row per grid cell: under `self`, form
+    (a) with the aggregate's name (rule 16 or 17) in place of `value`; under
     `reference` and `fixed`, the cell table with one column per requested
-    aggregate, named as in rules 17 and 18. The column name is the only
+    aggregate, named as in rules 16 and 17. The column name is the only
     statement of which aggregate a column holds, and the cell's `start` and
-    `end` are the only statement of its width (RFC 0001 rule 20). Under
+    `end` are the only statement of its width (RFC 0001 rule 23). Under
     `reference`, cells with no member MAY be omitted (sparse) or emitted with
-    the empty-cell values of rule 22 (dense); either reads correctly, because
-    absence means what rule 22 says, and the choice SHOULD be reported with
-    the parameters (rule 24). Under `fixed`, every cell is emitted.
+    the empty-cell values of rule 21 (dense); either reads correctly, because
+    absence means what rule 21 says, and the choice SHOULD be reported with
+    the parameters (rule 23). Under `fixed`, every cell is emitted.
 
-22. **Empty cells and bases.** In forms (a), (b) and (c), a base or cell with
+21. **Empty cells and bases.** In forms (a), (b) and (c), a base or cell with
     no contribution is **absent**; absence means zero for `count`, `sum`,
     `coverage` and `overlap_*`, and "no data" for `summary` and the means. In
     form (d) every base is present: `count`-like aggregates hold `0`, and
-    `summary.min`, `summary.max`, `mean` and `mean0`-undefined slots are null
-    with a declared fill under RFC 0001 rule 13. Out-of-contig bases of a
+    `summary.min`, `summary.max` and `mean` slots with no data are null (`mean0`
+    and `coverage_frac` are 0 there, by definition)
+    with a declared fill under RFC 0001 rule 16. Out-of-contig bases of a
     window are RFC 0008's concern, not this RFC's.
 
-23. **Types.** Positions follow RFC 0001 rule 7. Weighted accumulation MUST be
+22. **Types.** Positions follow RFC 0001 rule 7. Weighted accumulation MUST be
     in `Float64`; the emitted `value`, `sum` and `overlap_*` MAY be narrowed
     to `Float32` once, after scaling, and `summary` sums stay `Float64` (RFC
     0001 rule 10). Unweighted counts (`count`, `coverage`, integer-weight
@@ -343,21 +338,25 @@ RFC 2119 / RFC 8174.
     an error on overflow and MUST NOT wrap or saturate. `Int16` is not
     permitted (polars-bio `depth` today).
 
-24. **Parameters are out of band.** What an output *means* is in its data:
-    the aggregate a column holds is its column name (rules 17, 18 and 21),
-    the summed weight of §A is `value` or `delta` (rule 20), and the width of
-    a cell is `end − start` (rule 15). The parameters the operation ran with
-    (position rule, filter masks, shifts, `spliced`, `stranded`,
-    `mate_overlap`, grid kind and `bin_size`, requested aggregates,
-    `scale_factor`, and whether empty cells were omitted) are facts about the
+23. **Parameters are out of band.** What an output *means* is in its data:
+    the aggregate a column holds is its column name (rules 16, 17 and 21),
+    the summed weight of §A is `value` or `delta` (rule 19), and the width of
+    a cell is `end − start` (rule 14). The parameters the operation ran with
+    (position rule, shifts, `spliced`, `stranded`, the weight column, grid
+    kind and `bin_size`, requested aggregates, `scale_factor`, whether empty
+    cells were omitted, and the predicate the caller filtered the input with
+    before the operation) are facts about the
     operation, not about the stream, and a consumer reads every value
     correctly without them. A producer therefore MUST NOT put them in Arrow
     metadata under a new key, and this RFC defines no `composeq:` key (RFC
-    0001 rule 21). A producer SHOULD make the parameters available through a
-    side channel next to the stream (RFC 0001 rule 22), as quadrat's manifest
+    0001 rule 24). A producer SHOULD make the parameters available through a
+    side channel next to the stream (RFC 0001 rule 25), as quadrat's manifest
     already does, so that two outputs can be compared or merged knowingly.
     The output carries `composeq:schema`, `composeq:contigs` and
-    `composeq:base` as RFC 0001 rule 21 provides.
+    `composeq:base` as RFC 0001 rule 24 provides: `signal/0.1` for form (a),
+    `signal-summary/0.1` or `signal-summary-dense/0.1` for §B output under
+    RFC 0004's names, and `rasterization-points/0.1` and
+    `rasterization-deltas/0.1` for forms (b) and (c), which this RFC defines.
 
 ## Rationale and alternatives
 
@@ -372,18 +371,38 @@ and scale as plain SQL around it).
 rounding, the shift semantics, deletion coverage, the `spliced` refusal, contig
 clipping and the delta form are taken from quadrat's `Aggregate` docstring
 verbatim where sound. They are the only existing text that pins these down,
-and quadrat has test coverage for them. Two departures: `min_mapq` is renamed
-to the descriptive `min_mapping_quality` (RFC 0001 rule 19), and a null MAPQ
-(SAM 255) follows RFC 0001 rule 11 rather than being compared as 255 (TBD).
+and quadrat has test coverage for them. One departure: quadrat's record
+filter (`exclude_flags`, `require_flags`, `min_mapq`, the template-length
+bounds) is part of its `Aggregate`; here it is the caller's predicate on the
+input, applied before the operation and recorded in the Rationale, because a
+filter is a transform on the table and not a property of rasterization.
 
-**`exclude_flags = 0xF04`, not `0x704`.** Supplementary records are the
-non-primary pieces of a chimeric alignment. Keeping them, as mosdepth and
-polars-bio do, counts one fragment at two places under `five_prime` and
-inflates depth under `span` at the second locus. Dropping them makes "one
-fragment, one primary alignment per mate" hold for every rule. Users who want
-mosdepth's depth set `exclude_flags = 0x704` explicitly. The cost is a default
-that differs from the two most-used depth tools; the parameters exposed under
-rule 24 make the difference visible.
+**The record filter is the caller's, and here is the conventional one.** An
+earlier draft made the filter a parameter of event rasterization, with
+`exclude_flags`, `require_flags`, a MAPQ threshold and template-length
+bounds. A filter is a predicate on the input table and applies before any
+operation; building one into this operation would couple it to alignment
+inputs (the draft had to say "for non-alignment inputs the filter does not
+apply") and put a question that belongs to the predicate (whether MAPQ 255
+is null or 255) into the kernel. The predicate the tools use is still worth
+recording, because two pileups built with different predicates differ in
+ways no output column shows: quadrat skips flags `0xF04` (unmapped,
+secondary, QC-failed, duplicate, supplementary); mosdepth and polars-bio skip
+`0x704`, keeping supplementary records, which counts a chimeric fragment at
+two places under `five_prime` and inflates depth at the second locus under
+`span`; bedtools and deepTools skip nothing by default. A MAPQ threshold,
+under RFC 0006, sees 255 as null; a producer that wants it to pass every
+threshold, as quadrat does, says so. A caller reports the predicate it
+applied with the other parameters (rule 23).
+
+**A worked shift: Tn5.** Under `five_prime`, `start_shift = 4,
+end_shift = -4` places a forward read's insertion at `start + 4` and a
+reverse read's at `end − 1 − 4 = end − 5`, both on the central base of the
+9 bp duplication, so the two reads flanking one insertion report the same
+position. The "`+4/−5`" of ArchR and SnapATAC2 is `end_shift = -5` in these
+terms, one base left of center for reverse reads; which a given tool uses,
+and whether its arithmetic is 1-based, is that tool's documentation to
+settle. This RFC defines what a shift does to each end and no more.
 
 **Refusing `N` without `spliced`, instead of a default.** bedtools covers the
 intron by default and splits it with `-split`; `samtools depth` never covers it
@@ -396,7 +415,8 @@ which needs either name-sorted input or a lookahead buffer, and breaks the
 one-record-at-a-time model that lets §A run as a SQL projection. It is also
 what bedtools, `samtools depth` and deepTools do, so the default matches the
 majority. mosdepth's once-counting is the right answer for depth-of-coverage
-QC, so the option is reserved rather than excluded.
+QC, and it is a different operation (pair the mates, then rasterize the
+fragment), noted under Future possibilities.
 
 **Drop, not clamp, shifted events.** A clamped event piles up at the contig
 edge and invents signal; a dropped one is reported. ArchR drops fragments
@@ -436,7 +456,7 @@ Checked against source code and specifications on 2026-11-17.
   count, bases covered, length and fraction; `map -o` is the `fixed` grid.
 - **mosdepth**: CIGAR-walked depth, `-F 1796`, mates counted once, `--by`
   reporting `mean0` per window, quantized runs. The reference for depth QC
-  and the reason `mate_overlap = "once"` is reserved.
+  and the model for the mate-overlap-once operation under Future possibilities.
 - **samtools `depth` / `mpileup` / `bedcov`**: `D` uncovered unless `-J`,
   `-s` for mate overlap, `-a` for zero positions, `bedcov` as the sum
   aggregate over regions.
@@ -447,13 +467,13 @@ Checked against source code and specifications on 2026-11-17.
   `count_overlaps`**: breadth and count on a `fixed` grid; `binnify` as the
   `reference` grid with a short last bin.
 - **polars-bio `depth`**: runs `contig, pos_start, pos_end, coverage(Int16)`,
-  `filter_flag=1796`, 1-based by default. The cautionary case for rule 23.
+  `filter_flag=1796`, 1-based by default. The cautionary case for rule 22.
 - **pyranges `coverage_ranges`**: runs with zeros omitted, stranded by
   default, `value_col` for weights; `to_bigwig` normalizes to RPM by default.
 - **GIQL #246 `RASTERIZE`**: self / `grid :=` / `bin :=` modes, `agg :=` with
   default `COUNT(*)` and reserved `overlap_length`, `COVERAGE(t)` sugar, and
   the finding that `GROUP BY`, sweep line and `DISJOIN` plans agree
-  bit-for-bit on 99.4 M cut sites. Its `zeros :=` question is rule 21.
+  bit-for-bit on 99.4 M cut sites. Its `zeros :=` question is rule 20.
 - **HTSeq `GenomicArray`** (step or ndarray storage, optionally stranded) and
   **Bioconductor `coverage` / `RleList`, `binnedAverage`, `tileGenome`**:
   run-length signal as a first-class type; `binnedAverage` is `mean0`.
@@ -465,7 +485,7 @@ Checked against source code and specifications on 2026-11-17.
   a shaped interval, which the shifts here do not express (see Future
   possibilities).
 - **UCSC `bigWigAverageOverBed`**: `size, covered, sum, mean0, mean`; the
-  source of rule 18's names.
+  source of rule 17's names.
 - **quadrat `Aggregate` (`005e0f5`)**: the basis of §A.
 - **cooler** (`pos // binsize` bins, bin table plus sparse pixel table) and
   **clodius** (sum/mean tile pyramids): the `reference` grid and the summary
@@ -473,12 +493,14 @@ Checked against source code and specifications on 2026-11-17.
 
 ## Migration
 
-- **quadrat.** Rename `min_mapq` to `min_mapping_quality` and `unstranded`
-  to `stranded` (inverted), and treat MAPQ 255 as null (TBD). The manifest
-  that records the §A parameters is already the side channel of rule 24 and
-  stays out of the Parquet metadata. Everything else in `Aggregate` already
-  conforms.
-  The `read_manifest` integration of deltas is rule 20(c).
+- **quadrat.** Rename `unstranded` to `stranded` (inverted). Its record
+  filter stays as it is but is understood as the predicate applied before the
+  operation; its parameters (`exclude_flags`, `require_flags`, `min_mapq`,
+  the template-length bounds) go in the manifest with the others, which is
+  already the side channel of rule 23 and stays out of the Parquet metadata.
+  Whether MAPQ 255 passes a threshold is then quadrat's choice to state, not
+  this RFC's. Everything else in `Aggregate` already conforms.
+  The `read_manifest` integration of deltas is rule 19(c).
 - **polars-bio.** `depth` should emit `chrom, start, end, coverage` 0-based
   (RFC 0001 migration), widen `coverage` to `Int32` or `Int64` with overflow
   checked, and either change `filter_flag` to `0xF04` or document the
@@ -488,13 +510,12 @@ Checked against source code and specifications on 2026-11-17.
   `grid := t` is `fixed`, `bin := N` is `reference`; `agg := COUNT(*)` is
   `count`, `agg := SUM(v)` is `sum`, `overlap_length` weighting is
   `overlap_sum`. §A is expressible as a projection before `RASTERIZE`, and
-  `COVERAGE(t)` should mean `span` + `self` + `count`. `zeros :=` is rule 21.
+  `COVERAGE(t)` should mean `span` + `self` + `count`. `zeros :=` is rule 20.
   Chrom sizes become a required input (rule 3).
 - **oxbow.** Its bigWig zoom records already are the `reference`-grid
-  `summary` output up to field names, once `bases_covered` and this RFC's
-  name are reconciled.
-- **Users** notice a different default depth from mosdepth (supplementary
-  records dropped) and an error on spliced input without `spliced = true`.
+  `summary` output, field for field.
+- **Users** notice an error on spliced input without `spliced = true`, and
+  that which records count is now their filter's business, not a default.
 
 ## Conformance
 
@@ -513,15 +534,19 @@ with contig lengths, and the expected output is stated in form (a).
    gives `[100,110) = 1, [210,220) = 1`, and deltas `+1@100, −1@110, +1@210,
    −1@220`.
 3. **Overlapping mates.** A proper pair with mates covering `[100,150)` and
-   `[120,170)`: `span` gives `[100,120) = 1, [120,150) = 2, [150,170) = 1`;
-   with `mate_overlap = "once"`, `[100,170) = 1`.
-4. **Flag filter.** Four reads at the same locus, flags `0`, `0x100`, `0x800`,
-   `0x400`: default gives depth 1; `exclude_flags = 0x704` gives 2;
-   `exclude_flags = 0` gives 4.
+   `[120,170)`: `span` gives `[100,120) = 1, [120,150) = 2, [150,170) = 1`.
+4. **No filtering inside the operation.** Four reads at the same locus,
+   flags `0`, `0x100`, `0x800`, `0x400`, passed unfiltered: depth 4. The same
+   four pre-filtered with the conventional predicates of the Rationale: 1
+   (`0xF04`), 2 (`0x704`). An unmapped record (`0x4`) with a placement
+   contributes nothing however it is passed.
 5. **Count versus depth versus means.** Two reads of length 50 at `start`
    100 and 140 on a `reference` grid with `bin_size = 100`: bin `[100,200)`
-   has `count = 2`, `overlap_sum = 100` (sum of per-base depth), `coverage =
-   90`, `mean0 = 1.0`, `mean = 100/90`.
+   has `count = 2`, `overlap_sum = 100` (sum of per-base depth) and
+   `coverage = 90`. `summary` and the means are not defined on the reads
+   directly (rule 18): over the `self`-grid `sum` of the reads (depth 1 on
+   `[100,140)`, 2 on `[140,150)`, 1 on `[150,190)`) the bin has
+   `bases_covered = 90`, `sum = 100`, `mean0 = 1.0`, `mean = 100/90`.
 6. **Reverse-read 5′ end.** A reverse read (`0x10`) covering `[100,150)`:
    `five_prime` gives a point at 149 on strand `-`; `three_prime` at 100.
 7. **Tn5 shift and which end moves.** Forward and reverse reads covering
@@ -554,10 +579,6 @@ with contig lengths, and the expected output is stated in form (a).
 
 ## What would make this a mistake
 
-- **`0xF04` turns out wrong for the most common input.** If supplementary
-  records in long-read data (where chimeric alignments are routine) are what
-  users expect in depth, the default will be overridden everywhere, and
-  mosdepth's `0x704` should have been kept.
 - **Refusing spliced input is too annoying.** If every RNA-seq pipeline must
   add `spliced = true`, the refusal becomes a reflexive flag and loses its
   protective value; a default of "uncover `N`" would then have been better.
@@ -567,28 +588,37 @@ with contig lengths, and the expected output is stated in form (a).
 - **The two-operation split is too fine.** If §B is only ever called right
   after §A, the intermediate sparse table is a cost without a user.
 - **Tn5 practice settles on `+4/−5` against the symmetric reading here**, so
-  that rule 7's example trains models on positions offset by one from every
+  that rule 6's example trains models on positions offset by one from every
   published track.
 
 ## Unresolved questions
 
-1. **MAPQ 255.** quadrat compares it as 255 (passes every threshold); RFC 0001
-   rule 11 makes it null. Which does `min_mapping_quality` follow?
-2. **Tn5 arithmetic.** Confirm, against ArchR's 1-based `offsetMinus = -5`
-   and cellranger-atac's fragment ends, whether `end_shift = -5` or `-4` in
-   this RFC's half-open terms reproduces each tool. The notes mark this
-   Unverified.
-3. **`mate_overlap = "once"`.** Required or optional, and which mate keeps the
-   base.
-4. **Weight column name** on interval inputs (`value` as in RFC 0004, or a
-   caller-named column), and whether `span` with non-integer weights still
-   emits form (c).
-5. **Fractional overlap for `count`.** Whether `count` under a `reference`
-   grid should offer a `paired-insertion`-style "once per fragment per bin"
-   variant (SnapATAC2).
+1. **Form (a) and RFC 0004's interval form.** Form (a) drops zero-valued runs
+   and rule 21 reads an absent base as zero for `count`-like aggregates. RFC
+   0004 rule 3 defines an absent row as *no data*, distinct from zero, and
+   forbids inventing or dropping zero rows. The two give the same shape
+   opposite semantics for an absent row. Either form (a) keeps its zero runs
+   so that it is a plain RFC 0004 table, or this RFC states that form (a)
+   differs from RFC 0004's in that one respect. Deferred.
+
+Other questions an earlier draft carried (MAPQ 255 in the filter, the Tn5
+arithmetic of particular tools, the `mate_overlap` tie-break, the weight
+column's name, a once-per-fragment count) were each either a property of a
+transform outside the operation or a tool's convention, and are recorded under
+Rationale or Future possibilities instead.
 
 ## Future possibilities
 
+- **Mate-overlap once.** Counting the bases two mates share once (mosdepth,
+  `mpileup`) is rasterization of the *fragment* a pair spans rather than of
+  each record: pair the mates (name-sorted input or a lookahead buffer), take
+  the union of their spans, then apply `span`. The tie-break an earlier draft
+  left open (which mate keeps a shared base) does not arise once the fragment
+  is the record.
+- **Once per fragment per bin.** SnapATAC2's paired-insertion count, where a
+  fragment whose two insertions fall in one bin counts once there, is a
+  position rule over fragments (both ends, deduplicated per cell), not a
+  variant of `count`.
 - **Read shaping.** Extension to a fixed fragment length (MACS3 `--extsize`,
   deepTools `--extendReads`, bedtools `-fs`), centering (`--centerReads`) and
   fragment-span mode (`-pc`, mosdepth `--fragment-mode`) as additional

@@ -15,7 +15,7 @@ supersedes: null
 Define one Arrow schema, **Feature annotation 0.1**, for records read from GFF3
 and GTF files: one row per line, with the nine columns of the text format
 mapped onto `chrom`, `source`, `type`, `start`, `end`, `score`, `strand`,
-`phase` and a lossless `attributes` column. Two columns, `id` and
+`phase` and a lossless `attribute_pairs` column. Two columns, `id` and
 `parent_ids`, promote the identifiers that link rows into a hierarchy. A
 typed projection of declared attribute keys is optional. Coordinates, strand,
 null and metadata follow RFC 0001. Derived forms (transcript models,
@@ -59,30 +59,43 @@ RFC 2119 / RFC 8174. This RFC follows RFC 0001; rule numbers cited as "RFC
 
 ### Scope
 
-This RFC specifies a data type: column names, logical types, nullability and
-the meaning of each field, for records read from GFF3 (v1.26) and GTF (GTF2.2
-and the Ensembl and GENCODE dialects) text. One row is one feature line (RFC
-0001 rule 18). The caller tells the producer which format it is reading;
-format detection, GFF2 and GFF1 are out of scope. So are derived
+This RFC specifies the feature record type: an interval with a kind, an
+identity in a hierarchy, and attributes. It then specifies how GFF3 (v1.26)
+and GTF (GTF2.2 and the Ensembl and GENCODE dialects) map onto it, one row per
+feature line (RFC 0001 rule 21). The caller tells the producer which format it
+is reading; format detection, GFF2 and GFF1 are out of scope. So are derived
 representations (transcript models, relational tables, typed attribute
 values; see Future possibilities) and storage.
 
-### Columns
+### The feature record type
 
-| Column        | Logical type                           | Nullable | GFF3 source           | GTF source                        |
-| ------------- | -------------------------------------- | -------- | --------------------- | --------------------------------- |
-| `chrom`       | string (RFC 0001 rule 8)               | no       | column 1, seqid       | column 1, seqname                 |
-| `source`      | string                                 | yes      | column 2              | column 2                          |
-| `type`        | string                                 | no       | column 3              | column 3, feature                 |
-| `start`       | integer (RFC 0001 rule 7)              | no       | column 4              | column 4                          |
-| `end`         | integer (RFC 0001 rule 7)              | no       | column 5              | column 5                          |
-| `score`       | float32                                | yes      | column 6              | column 6                          |
-| `strand`      | string (RFC 0001 rule 9)               | yes      | column 7              | column 7                          |
-| `phase`       | uint8                                  | yes      | column 8              | column 8, frame                   |
-| `id`          | string                                 | yes      | `ID` attribute        | derived (rule 12)                 |
-| `parent_ids`  | list<string>                           | yes      | `Parent` attribute    | derived (rule 12)                 |
-| `attributes`  | list<struct<key: string, value: string>> | yes    | column 9              | column 9                          |
-| `attributes_typed` (name TBD) | struct<…: list<string>>    | yes      | declared keys         | declared keys                     |
+A feature record is RFC 0003's interval with a kind, an identity and attributes added:
+
+| Part | Columns | What it is |
+| --- | --- | --- |
+| **Locus** | `chrom`, `start`, `end`, `strand` | where (RFC 0001 rules 1, 3–5, 7–9) |
+| **Kind** | `type` | what the feature is; the one required field beyond the locus |
+| **Identity** | `id`, `parent_ids` | the feature's name in a hierarchy and the features it belongs to. Several rows may share an `id` and together form one feature |
+| **Attributes** | `source`, `score`, `phase`, `attribute_pairs`, `attributes` | fixed attributes the formats give every row, the open-ended key-value bag, and a typed projection of declared keys |
+
+A feature with no hierarchy (no `id`, no parents) is the type with the
+identity part empty, which is what most BED-like annotations are once given a
+`type`.
+
+| Column            | Logical type                           | Nullable | GFF3 source           | GTF source                        |
+| ----------------- | -------------------------------------- | -------- | --------------------- | --------------------------------- |
+| `chrom`           | string (RFC 0001 rule 8)               | no       | column 1, seqid       | column 1, seqname                 |
+| `start`           | integer (RFC 0001 rule 7)              | no       | column 4              | column 4                          |
+| `end`             | integer (RFC 0001 rule 7)              | no       | column 5              | column 5                          |
+| `strand`          | string (RFC 0001 rule 9)               | yes      | column 7              | column 7                          |
+| `type`            | string                                 | no       | column 3              | column 3, feature                 |
+| `id`              | string                                 | yes      | `ID` attribute        | derived (rule 19)                 |
+| `parent_ids`      | list<string>                           | no       | `Parent` attribute    | derived (rule 19)                 |
+| `source`          | string                                 | yes      | column 2              | column 2                          |
+| `score`           | float32                                | yes      | column 6              | column 6                          |
+| `phase`           | uint8                                  | yes      | column 8              | column 8, frame                   |
+| `attribute_pairs` | list<struct<key: string, value: string>> | no     | column 9              | column 9                          |
+| `attributes`      | struct<…: list<string>>                | yes      | declared keys         | declared keys                     |
 
 1. **Names and order.** Producers MUST emit columns under these names. If a
    producer emits all the columns, it SHOULD use the order shown. A producer
@@ -91,10 +104,10 @@ values; see Future possibilities) and storage.
    look up columns by name.
 
 2. **Default set.** By default a producer SHOULD emit every column except
-   `attributes_typed`, which is emitted when the caller declares keys (rule
-   16).
+   `attributes`, which is emitted when the caller declares keys (rule 12);
+   `attribute_pairs` is always present unless projected away.
 
-### Locus columns
+### Locus
 
 3. **Coordinates.** GFF3 and GTF positions are 1-based closed. The canonical
    output is 0-based half-open (RFC 0001 rule 3): `start` is the text start
@@ -102,12 +115,13 @@ values; see Future possibilities) and storage.
    closed output on request (RFC 0001 rule 4). Every position column MUST
    carry `composeq:base` (RFC 0001 rule 5). A text start greater than the
    text end MUST be reported as an error. An end beyond the landmark's length
-   (GFF3 circular landmarks) MUST be kept. GFF3 zero-length features (start
-   equal to end, "to the right of the indicated base") become length-one
-   intervals under this conversion; mapping them to an empty interval instead
-   is TBD (see Unresolved questions).
+   (GFF3 circular landmarks) MUST be kept. A GFF3 zero-length feature (text
+   start equal to text end, which the specification glosses as "to the right
+   of the indicated base", an insertion point) MUST become the empty interval
+   `[end, end)`, not the length-one interval the arithmetic above would give;
+   RFC 0003 rule 2 allows it.
 
-4. **`chrom`** is column 1, percent-decoded (rule 9). When the file declares
+4. **`chrom`** is column 1, percent-decoded (rule 16). When the file declares
    `##sequence-region` directives, a producer SHOULD emit `chrom` as a
    dictionary over the declared names in declared order (RFC 0001 rule 8).
    Names not declared are appended (TBD).
@@ -115,10 +129,10 @@ values; see Future possibilities) and storage.
 5. **`strand`** follows RFC 0001 rule 9: `+` and `-` as written, `?` kept as
    the string `?`, `.` emitted as null.
 
-### Other fixed columns
+### Kind and other fixed attributes
 
 6. **`source`** is column 2, percent-decoded. `.` is null (RFC 0001 rule
-   11). NCBI writes `BestRefSeq%2CGnomon` here, which decodes to a single
+   14). NCBI writes `BestRefSeq%2CGnomon` here, which decodes to a single
    value containing a comma; it is not split.
 
 7. **`type`** is column 3, percent-decoded, kept as written. For GFF3 it is a
@@ -132,71 +146,30 @@ values; see Future possibilities) and storage.
    column 8: `0`, `1` or `2`, and null for `.`. GTF calls the column "frame";
    the GTF2.2 formula gives it the same meaning as GFF3 phase, so both land in
    `phase`. Producers MUST NOT substitute `0` for `.`. Any other value MUST be
-   reported as an error (RFC 0001 rule 12).
-
-### Decoding (GFF3)
-
-9. **Percent-decoding.** GFF3 percent-encodes tabs, newlines, `%` and control
-   characters anywhere, and `; = & ,` inside column 9. Undoing this needs only
-   the field itself (RFC 0001 rule 17), so producers MUST decode every `%XX`
-   escape in columns 1, 2, 3 and in every attribute key and value, including
-   `%25`. Decoding happens after splitting (rule 10), so a decoded `,` or `;`
-   is a literal. A `%` not followed by two hex digits MUST be reported as an
-   error (TBD: or kept literally, since some writers never encode `%`).
-
-10. **Column 9 parsing.** Attributes are separated by `;`; each is
-    `key=value`. A value is split on every `,` into one value per part, and
-    the parts are then percent-decoded. The split applies to every key, not
-    only the five the specification lists as multi-valued (see Rationale).
-    Quotes are kept as part of the value. Empty attributes (`;;`, a trailing
-    `;`) are ignored. `.` in column 9 means no attributes and gives null
-    (rule 15). An attribute without `=` MUST be reported as an error (TBD).
-
-### Decoding (GTF)
-
-11. **Column 9 parsing.** Attributes are separated by `;`. Each attribute is a
-    key, one or more spaces, and a value. A value is either quoted with `"`,
-    in which case the quotes are removed and the text inside is kept exactly
-    (TBD: whether `\"` and `\\` escapes are decoded, as noodles does), or
-    unquoted, in which case it is kept as written. Unquoted values such as
-    GENCODE's `level 2` and `exon_number 1` are kept as the strings `"2"` and
-    `"1"`; producers MUST NOT type them. There is no percent-decoding and no
-    comma splitting. A trailing `;` and a trailing space are ignored. A `#`
-    outside quotes starts a comment that runs to the end of the line (TBD).
-
-12. **`id` and `parent_ids` for GTF.** GTF has no `ID` or `Parent`. Producers
-    derive them by `type`:
-
-    | `type`       | `id`            | `parent_ids`      |
-    | ------------ | --------------- | ----------------- |
-    | `gene`       | `gene_id`       | null              |
-    | `transcript` | `transcript_id` | `[gene_id]`       |
-    | anything else | null           | `[transcript_id]` |
-
-    A key absent from the row gives null. This is the rule gffread and
-    BCBio-GFF use to turn GTF into a GFF3-style hierarchy. Whether it belongs
-    in the base schema is Unresolved question 1.
+   reported as an error (RFC 0001 rule 15).
 
 ### Identity and hierarchy
 
-13. **`id`** is the GFF3 `ID` attribute value, decoded, or null when the row
+9. **`id`** is the GFF3 `ID` attribute value, decoded, or null when the row
     has none. `ID` with more than one value MUST be reported as an error.
-    **`parent_ids`** is the list of decoded `Parent` values in file order, or
-    null when the row has no `Parent`. Both also remain in `attributes`.
+    **`parent_ids`** is the list of decoded `Parent` values in file order; a
+    row with no `Parent` has no parents, which is the empty list, not null
+    (the same rule as RFC 0005's `alt`: a set with nothing in it is a value).
+    Both also remain in `attribute_pairs`.
     Producers MUST NOT check that a parent exists in the file; the parent may
     come later, or in another file.
 
-14. **Discontinuous features.** GFF3 lets several rows share one `ID`; they
+10. **Discontinuous features.** GFF3 lets several rows share one `ID`; they
     together form one feature (a multi-exon CDS, a trans-spliced mRNA). Each
     such row is a row of this schema. Producers MUST NOT merge, deduplicate,
-    rename or reject them (RFC 0001 rule 18). Consumers that need one record
+    rename or reject them (RFC 0001 rule 21). Consumers that need one record
     per feature group by `id`. No ordering column is defined for the parts;
-    NCBI's `part=X/Y` attribute, where present, stays in `attributes` (an
-    optional `part` column is Unresolved question 3).
+    NCBI's `part=X/Y` attribute, where present, stays in `attribute_pairs` (an
+    optional `part` column is Unresolved question 1).
 
 ### Attributes
 
-15. **`attributes`** is the lossless catch-all (RFC 0001 rule 14):
+11. **`attribute_pairs`** is the lossless catch-all (RFC 0001 rule 17):
     `List<Struct<key: Utf8 non-null, value: Utf8 non-null>>`, one pair per
     value, in file order.
     - A GFF3 attribute with *n* comma-separated values gives *n* consecutive
@@ -206,16 +179,15 @@ values; see Future possibilities) and storage.
       three `tag` attributes give three pairs.
     - A repeated GFF3 key (`Parent=a;Parent=b`, which the specification does
       not forbid) also gives one pair per value.
-    - Keys keep the source's spelling and case (RFC 0001 rule 19). `Parent`
+    - Keys keep the source's spelling and case (RFC 0001 rule 22). `Parent`
       and `parent` are different keys.
-    - The column is null for a `.` in column 9, and never an empty list (see
-      Unresolved question 2).
+    - A `.` in column 9 is a row with no attributes: the empty list, never
+      null. The column is non-nullable.
 
-16. **`attributes_typed`** (name TBD) is the typed projection (RFC 0001 rule
-    15): a nullable struct with one field per declared key, in declaration
+12. **`attributes`** is the typed projection (RFC 0001 rule 18): a nullable struct with one field per declared key, in declaration
     order, each of type `List<Utf8>`. The field is null when the row has no
     such key, and otherwise holds that key's values in file order, as they
-    appear in `attributes`. A key with one value gives a list of length one;
+    appear in `attribute_pairs`. A key with one value gives a list of length one;
     the type never depends on the data.
     - The key set MUST be fixed before the first batch. It comes from a
       caller declaration, or from a standard list the producer offers:
@@ -226,24 +198,105 @@ values; see Future possibilities) and storage.
     - A producer MAY build the declaration by scanning part of the input. The
       declaration is a fact about the source, not the stream: it is already
       visible as the struct's field names, and a producer SHOULD also expose
-      the declaration it used out of band (RFC 0001 rule 22), not as a
+      the declaration it used out of band (RFC 0001 rule 25), not as a
       metadata key.
     - Values stay strings. Parsing `Dbxref` on its first colon, `Is_circular`
       to a boolean or `exon_number` to an integer is a derived representation
       (Future possibilities).
 
-### Lines that are not features
+### Physical types and nulls
 
-17. **Directives.**
+13. Logical and physical types follow RFC 0001 rule 6. Positions SHOULD be
+    `Int64` (RFC 0001 rule 7). String columns MAY be `Utf8`, `LargeUtf8`,
+    `Utf8View` or a dictionary over one of those; `type`, `source` and
+    `strand` are good candidates for dictionaries. Lists MAY be `List` or
+    `LargeList`. Consumers MUST NOT depend on the name of a list's child
+    field.
+
+14. Producers SHOULD set each field's `nullable` flag as in the table. The
+    placeholders of these formats are `.` in columns 2, 6, 7 and 8, each of
+    which becomes null (RFC 0001 rule 14), and `.` in column 9, which is the
+    empty set and becomes an empty `attribute_pairs` (rule 11). Anything a producer cannot parse MUST be
+    reported as an error (RFC 0001 rule 15), including a line with fewer than
+    nine tab-separated columns, a non-integer position, a non-numeric score
+    and an out-of-range phase. Lines MUST NOT be skipped silently.
+
+### Metadata
+
+15. Metadata follows RFC 0001 rules 23–25. A producer SHOULD set
+    `composeq:schema` to `feature-annotation/0.1` (name TBD) and SHOULD set
+    `composeq:contigs` from `##sequence-region` (rule 20). Every position
+    column carries `composeq:base` (rule 3). This RFC defines no other
+    metadata key.
+
+    In particular there is no key naming the source format. Rule 19 makes
+    `id` and `parent_ids` derived for GTF and transcribed for GFF3, but a
+    consumer does not need the format to read them: both columns mean the
+    same thing in both cases. A consumer that wants the distinction can
+    find it in the data: a row from a GTF file carries `gene_id` and, below
+    the gene level, `transcript_id` pairs in `attribute_pairs` and never an `ID`
+    pair, while a GFF3 row with a non-null `id` carries an `ID` pair. A
+    producer SHOULD also expose the format it was told to read (Scope) out
+    of band, next to the directives (rule 20).
+
+### Mapping from GFF3
+
+16. **Percent-decoding.** GFF3 percent-encodes tabs, newlines, `%` and control
+   characters anywhere, and `; = & ,` inside column 9. Undoing this needs only
+   the field itself (RFC 0001 rule 20), so producers MUST decode every `%XX`
+   escape in columns 1, 2, 3 and in every attribute key and value, including
+   `%25`. Decoding happens after splitting (rule 17), so a decoded `,` or `;`
+   is a literal. A `%` not followed by two hex digits MUST be reported as an
+   error (TBD: or kept literally, since some writers never encode `%`).
+
+17. **Column 9 parsing.** Attributes are separated by `;`; each is
+    `key=value`. A value is split on every `,` into one value per part, and
+    the parts are then percent-decoded. The split applies to every key, not
+    only the five the specification lists as multi-valued (see Rationale).
+    Quotes are kept as part of the value. Empty attributes (`;;`, a trailing
+    `;`) are ignored. `.` in column 9 means no attributes and gives an empty
+    list (rule 11). An attribute without `=` MUST be reported as an error (TBD).
+
+### Mapping from GTF
+
+18. **Column 9 parsing.** Attributes are separated by `;`. Each attribute is a
+    key, one or more spaces, and a value. A value is either quoted with `"`,
+    in which case the quotes are removed and the text inside is kept, or
+    unquoted, in which case it is kept as written. GTF defines no escaping
+    inside quotes; what a producer does with a `\"` or `\\` it meets there
+    is a parsing choice, not this schema's (see Unresolved questions). Unquoted values such as
+    GENCODE's `level 2` and `exon_number 1` are kept as the strings `"2"` and
+    `"1"`; producers MUST NOT type them. There is no percent-decoding and no
+    comma splitting. A trailing `;` and a trailing space are ignored. A `#`
+    outside quotes starts a comment that runs to the end of the line (TBD).
+
+19. **`id` and `parent_ids` for GTF.** GTF has no `ID` or `Parent`. Producers
+    derive them by `type`:
+
+    | `type`       | `id`            | `parent_ids`      |
+    | ------------ | --------------- | ----------------- |
+    | `gene`       | `gene_id`       | `[]`              |
+    | `transcript` | `transcript_id` | `[gene_id]`       |
+    | anything else | null           | `[transcript_id]` |
+
+    A key absent from the row gives null for `id` and an empty list for
+    `parent_ids`. This is the rule gffread and BCBio-GFF use to turn GTF into
+    a GFF3-style hierarchy. It is part of the base schema because it needs
+    only the row (RFC 0001 rule 20): GTF encodes its hierarchy in two
+    attributes, and the derivation reads it back.
+
+### Lines that are not features (both formats)
+
+20. **Directives.**
     - `##gff-version` MUST be accepted as the first line of a GFF3 file. A
       value other than `3` (TBD: `3.x`) MUST be reported as an error.
     - `##sequence-region seqid start end`: the producer SHOULD record the
-      declared sequences in `composeq:contigs` (RFC 0001 rule 21) as `{name,
+      declared sequences in `composeq:contigs` (RFC 0001 rule 24) as `{name,
       length}` in declared order, where `length` is `end` when `start` is 1
       (a start other than 1 is TBD).
     - Every other `##` directive (including `##gff-version`), and Ensembl's
       `#!` header lines, are facts about the source, not the stream (RFC 0001
-      rule 22). They MUST NOT be put in Arrow metadata; a producer SHOULD
+      rule 25). They MUST NOT be put in Arrow metadata; a producer SHOULD
       expose them through a side channel, as the lines in file order. `###`
       is a synchronization mark and is dropped. Directives that appear after
       the first batch has been emitted MAY be ignored (TBD).
@@ -251,48 +304,12 @@ values; see Future possibilities) and storage.
       Producers MUST stop reading there and MUST NOT emit rows or errors for
       the lines that follow.
 
-18. **Comments and blank lines.** Lines beginning with a single `#` and blank
+21. **Comments and blank lines.** Lines beginning with a single `#` and blank
     lines are dropped.
 
-### Encoding and line endings
-
-19. All string values are UTF-8. Invalid UTF-8 MUST be reported as an error,
+22. All string values are UTF-8. Invalid UTF-8 MUST be reported as an error,
     not replaced (as RFC 0002 rule 6). Lines ending in CRLF MUST be accepted,
     and the `\r` MUST NOT appear in any value.
-
-### Physical types and nulls
-
-20. Logical and physical types follow RFC 0001 rule 6. Positions SHOULD be
-    `Int64` (RFC 0001 rule 7). String columns MAY be `Utf8`, `LargeUtf8`,
-    `Utf8View` or a dictionary over one of those; `type`, `source` and
-    `strand` are good candidates for dictionaries. Lists MAY be `List` or
-    `LargeList`. Consumers MUST NOT depend on the name of a list's child
-    field.
-
-21. Producers SHOULD set each field's `nullable` flag as in the table. The
-    placeholders of these formats are `.` in columns 2, 6, 7, 8 and 9; each
-    becomes null (RFC 0001 rule 11). Anything a producer cannot parse MUST be
-    reported as an error (RFC 0001 rule 12), including a line with fewer than
-    nine tab-separated columns, a non-integer position, a non-numeric score
-    and an out-of-range phase. Lines MUST NOT be skipped silently.
-
-### Metadata
-
-22. Metadata follows RFC 0001 rules 20 to 22. A producer SHOULD set
-    `composeq:schema` to `feature_annotation/0.1` (name TBD) and SHOULD set
-    `composeq:contigs` from `##sequence-region` (rule 17). Every position
-    column carries `composeq:base` (rule 3). This RFC defines no other
-    metadata key.
-
-    In particular there is no key naming the source format. Rule 12 makes
-    `id` and `parent_ids` derived for GTF and transcribed for GFF3, but a
-    consumer does not need the format to read them: both columns mean the
-    same thing in both cases. A consumer that wants the distinction can
-    find it in the data: a row from a GTF file carries `gene_id` and, below
-    the gene level, `transcript_id` pairs in `attributes` and never an `ID`
-    pair, while a GFF3 row with a non-null `id` carries an `ID` pair. A
-    producer SHOULD also expose the format it was told to read (Scope) out
-    of band, next to the directives (rule 17).
 
 ## Rationale and alternatives
 
@@ -300,7 +317,7 @@ values; see Future possibilities) and storage.
 children, `###` is optional, and a child may have several parents. Every
 hierarchical layout surveyed (TxDb, EnsDb, gffutils, gffbase, TxParq,
 genePred) is built by a full pass and normalization choices, which RFC 0001
-rule 17 puts in a later RFC. The flat row is also the only lossless layout.
+rule 20 puts in a later RFC. The flat row is also the only lossless layout.
 
 **`chrom`, not `seqid` or `seqname`** (RFC 0001 rule 1). **`phase`, not
 `frame`.** GFF3 defines phase and distinguishes it from frame; GTF2.2's
@@ -318,7 +335,7 @@ keys (oxbow, Glow, Hail, rtracklayer) and a list of pairs
 (datafusion-bio-formats, duckhts `attributes_pairs`). Only the list of pairs
 has a type that is the same for every file and keeps both the order and the
 repetition of keys. The cost is that a key lookup is a list search; the typed
-projection (rule 16) exists for that.
+projection (rule 12) exists for that.
 
 **One pair per value, not one pair per key with a list of values.**
 `List<Struct<key, values: List<Utf8>>>` would keep `Parent=a,b` as one entry,
@@ -344,36 +361,46 @@ an offsets buffer and nothing else.
 **Promoting `id` and `parent_ids`.** ADAM, Glow and GA4GH all promote them,
 because the hierarchy is unusable without parsing attributes. GA4GH's single
 `parent_id` cannot represent GFF3's multiple parents; a list can. The values
-stay in `attributes` too, which keeps the catch-all lossless.
+stay in `attribute_pairs` too, which keeps the catch-all lossless.
 
 **Deriving them for GTF.** The alternative is to leave both null for GTF and
 let users read `gene_id`/`transcript_id` from the typed projection. That is
 format-faithful, but a query for "children of transcript X" is then written
-differently for the two formats. Rule 12 is what gffread and BCBio-GFF do. It
-is the one place where this schema does more than transcribe a line
-(Unresolved question 1).
+differently for the two formats. The derivation is what gffread and BCBio-GFF
+do, and it stays in the base schema because it passes RFC 0001 rule 20's
+test: it needs only the row, and it undoes an encoding (GTF's hierarchy is
+written as two attributes) rather than making a choice.
 
-**Null, not an empty list, for a missing `Parent` or a `.` attribute
-column.** RFC 0001 rule 11 defines `.` as absent, and a row without `Parent`
-has no value to list. ADAM uses `[]`. The choice is cheap to reverse
-(Unresolved question 2).
+**An empty list, not null, for a missing `Parent` and for `.` in column 9.**
+A row without `Parent` has no parents, and a row whose column 9 is `.` has no
+attributes: in both cases the set is empty, which is a value, not an unknown.
+This is the rule RFC 0005 applies to `alt` and `id`, and ADAM's `[]`. An
+earlier draft used null, reading RFC 0001 rule 14 as applying to every `.`;
+rule 14 maps a placeholder to null because null means *absent*, and an empty
+set is not absent. Null is kept for the scalar fields `source`, `score`,
+`phase` and `strand`, where `.` does mean no value.
+
+**The typed struct is `attributes`, the catch-all `attribute_pairs`.** The
+struct is what a caller who declared keys works with, so it gets the plain
+name, as `tags` does in RFC 0006 next to `tags_other`; the catch-all's name
+says what it is, a list of pairs.
 
 **Keeping discontinuous features as rows.** gffutils rejects them by default
 and renames them under `merge`; gffbase builds a `segments` table for them.
-Both are the full-pass behavior RFC 0001 rule 18 forbids in a base schema.
+Both are the full-pass behavior RFC 0001 rule 21 forbids in a base schema.
 Grouping by `id` is a one-line operation downstream.
 
 **Stopping at `##FASTA`.** Readers that do not stop either skip sequence
 lines as parse failures (oxbow, datafusion-bio-formats) or raise (Exon).
-Because rule 21 forbids silent skipping, a producer that does not stop would
+Because rule 14 forbids silent skipping, a producer that does not stop would
 have to raise on every GFF3 with embedded sequence.
 
 **`##sequence-region` in metadata, other directives out of band.**
 `##sequence-region` is the GFF3 equivalent of SAM `@SQ` and VCF `##contig`,
-so it feeds `composeq:contigs` where RFC 0001 rule 21 puts those. The rest
+so it feeds `composeq:contigs` where RFC 0001 rule 24 puts those. The rest
 (`##gff-version`, `##species`, `#!genome-build`, …) are few, free-form and
-needed by no consumer to read a value, so RFC 0001 rule 22 keeps them out of
-the stream; a dedicated `composeq:` key would pass rule 21's absence test,
+needed by no consumer to read a value, so RFC 0001 rule 25 keeps them out of
+the stream; a dedicated `composeq:` key would pass RFC 0001 rule 24's absence test,
 but would be one more key for no reader. rtracklayer's
 `readGFFPragmas` and gffutils' `directives` table are the precedents for
 exposing them through a side channel.
@@ -448,8 +475,8 @@ unparseable lines (oxbow, datafusion-bio-formats).
 - **oxbow:** rename `seqid` to `chrom` and `frame` to `phase`; default to
   0-based half-open with `composeq:base` labels, keeping `coords="11"` as the
   labeled alternative; emit `Int64` positions; keep `?` distinct from null;
-  add `id` and `parent_ids`; add the `attributes` list of pairs as the default
-  column and move the current struct (with its scan) to the `attributes_typed`
+  add `id` and `parent_ids`; add the `attribute_pairs` list of pairs as the default
+  column and move the current struct (with its scan) to the `attributes`
   projection, every field `List<Utf8>`, keys in declaration order rather than
   alphabetical; report errors instead of null for attribute parse failures and
   instead of skipping unparseable lines; stop at `##FASTA`; set
@@ -489,17 +516,21 @@ Arrow IPC, in both coordinate conventions. It tests the mapping from lines to
 rows, not parsing beyond what the Specification states. Fixtures:
 
 - **GFF3 multi-value:** `Parent=a,b` gives `parent_ids = ["a", "b"]` and two
-  `attributes` pairs; `Parent=a;Parent=b` gives the same.
+  `attribute_pairs` entries; `Parent=a;Parent=b` gives the same; a row with no
+  `Parent` gives `parent_ids = []`.
 - **Percent-encoding:** `%3B`, `%3D`, `%2C` and `%25` decode to `;`, `=`, `,`
   and `%` with no further splitting; a value with both `%2C` and an unescaped
   `,` gives two values, one containing a comma; `source` of
   `BestRefSeq%2CGnomon` decodes to one string.
 - **GTF repeated keys:** `tag` three times gives three pairs in file order,
-  and `attributes_typed.tag` a list of three.
+  and `attributes.tag` a list of three.
 - **Discontinuous CDS:** three rows sharing one `ID` give three rows with the
   same `id`, none dropped.
+- **Zero-length feature:** GFF3 `start == end == 100` gives the empty interval
+  `[100, 100)`; a `.` in column 9 gives an empty `attribute_pairs`, not null.
 - **Strand and placeholders:** `?` gives `"?"`; `.` gives null in `strand`,
-  `source`, `score`, `phase` and column 9; `.` in `type` is an error; phase
+  `source`, `score` and `phase` (column 9's `.` is the empty list, above);
+  `.` in `type` is an error; phase
   `3` is an error.
 - **`##FASTA`:** only the rows before it are emitted; a bare `>` line has the
   same effect.
@@ -510,9 +541,10 @@ rows, not parsing beyond what the Specification states. Fixtures:
   produce nothing. What the side channel carries is not tested here.
 - **GTF quoting and derivation:** `level 2;` gives the string `"2"`;
   `gene_name "A B";` gives `A B`; a trailing `;` is ignored; `gene`,
-  `transcript` and `exon` rows give the `id`/`parent_ids` of rule 12.
+  `transcript` and `exon` rows give the `id`/`parent_ids` of rule 19.
 - **Typed projection:** a declared key absent from a row gives null; present
-  once gives a one-element list; an undeclared key is only in `attributes`.
+  once gives a one-element list; an undeclared key is only in
+  `attribute_pairs`.
 - **CRLF:** a CRLF file gives the same table as its LF twin.
 - **Errors:** eight columns; a non-integer start; start greater than end;
   invalid UTF-8; a GFF3 attribute with no `=`.
@@ -522,7 +554,7 @@ rows, not parsing beyond what the Specification states. Fixtures:
 ## What would make this a mistake
 
 - **The list of pairs is too slow to use.** If every consumer's first step
-  is to turn `attributes` into a map or struct, the catch-all should have
+  is to turn `attribute_pairs` into a map or struct, the catch-all should have
   been a map of lists, and key order would not have mattered.
 - **Splitting every GFF3 value on commas breaks real data.** Writers that
   never escape exist. If `Note` and `product` values routinely come back in
@@ -539,27 +571,20 @@ rows, not parsing beyond what the Specification states. Fixtures:
 
 ## Unresolved questions
 
-1. **GTF `id` and `parent_ids`.** Keep the derivation in rule 12, or leave
-   both null for GTF and defer the hierarchy to the transcript-model RFC? The
-   derivation is deterministic per row but goes beyond transcribing the line.
-2. **Null versus empty list.** Rules 13 and 15 use null for a missing
-   `Parent` and for `.` in column 9. An empty list would simplify list
-   functions and match ADAM.
-3. **A `part` column.** Should rows of a discontinuous feature carry an
+1. **A `part` column.** Should rows of a discontinuous feature carry an
    ordinal (file order, or NCBI's `part=X/Y` when present)? File order is not
-   guaranteed (question 7).
-4. **Zero-length features.** Map GFF3 `start == end` to an empty 0-based
-   interval or to a length-one interval?
-5. **Name of the typed projection.** `attributes_typed`, or rename the
-   catch-all to `attribute_pairs` and give the struct `attributes`, as RFC
-   0001 rule 15 suggests for typed fields.
-6. **Directives and `composeq:contigs`.** What `length` a
+   guaranteed (question 3).
+2. **Directives and `composeq:contigs`.** What `length` a
    `##sequence-region` whose start is not 1 contributes; whether a
    `##sequence-region` after the first batch, which cannot reach schema
    metadata, is ignored or an error.
-7. **Row order.** Should producers guarantee file order (RFC 0002 unresolved
-   question 2)?
-8. **Lenient parsing.** Backslash escapes in GTF quoted values; `#` comments
+3. **Row order.** Should producers guarantee file order (RFC 0002 unresolved
+   question 1)?
+4. **Lenient parsing.** These are things real files do that neither format
+   defines, so a producer has to choose, and the schema does not choose for
+   it; a producer states its choices out of band (RFC 0001 rule 25).
+   Backslash escapes (`\"`, `\\`) inside GTF quoted values, which some
+   writers emit and noodles decodes; `#` comments
    at the end of a GTF line; a `%` not followed by two hex digits; whether a
    `.` phase on a CDS row is an error (both formats require it there).
 
@@ -581,7 +606,7 @@ rows, not parsing beyond what the Specification states. Fixtures:
   colon, `Is_circular` as boolean, `exon_number` and `level` as integers,
   `Target` as a struct. GA4GH's `AttributeValue` is the precedent.
 - **Attribute schema registry.** Named declarations for the GENCODE, Ensembl
-  and RefSeq key sets, so that `attributes_typed` is the same in every
+  and RefSeq key sets, so that `attributes` is the same in every
   producer for those sources.
 - **Writing.** Percent-encoding, GTF quoting and directive emission for round
   trips; gffutils' `dialect` records formatting quirks for this.

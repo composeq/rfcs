@@ -20,6 +20,8 @@ We define the conventions shared by CompoSeq schema RFCs. They are:
   uses another;
 - the logical types of those columns, and which physical Arrow types count as
   equivalent;
+- three facts about Arrow streams that every consumer must tolerate: batch
+  size as an upper bound, list child names, and nullable flags;
 - what null means, and what is written under a null in numeric arrays meant for
   tensors;
 - how a schema handles fields whose names and types vary from file to file
@@ -133,8 +135,10 @@ child rows that name their parent (like GFF).
    and the inclusive 1-based end are the same number.
 
    - Producers MUST set `composeq:base` on every position column they emit,
-     including secondary loci (`mate_start`) and positions inside nested
-     fields.
+     including related loci (`mate_start`), the slots of a set of loci
+     (`start1`, `start2`) and positions inside nested fields. A value that is
+     an offset relative to another position, such as a BED12 block start
+     relative to `start`, is not a position and carries no label.
    - A column without the key carries no information about its convention.
    - A value computed from a position column, such as `start + 1`, is not a
      position column of the source and needs no label.
@@ -173,24 +177,44 @@ child rows that name their parent (like GFF).
     type for values computed by summing, such as `Float64` for the sums in a
     summary statistic.
 
+### Streams
+
+11. **Batch size is an upper bound.** A caller's requested batch size is the
+    largest number of rows a batch may hold, not a promise. A producer MAY end
+    a batch early, for example when a 32-bit offset buffer would overflow (RFC
+    0002 rule 9), and consumers MUST NOT assume that every batch before the
+    last has exactly the requested number of rows.
+
+12. **List child names.** Consumers MUST NOT depend on the name of a list
+    type's child field (`item` or `element`, depending on the library that
+    built the array).
+
+13. **Nullable flags.** Producers SHOULD set each field's `nullable` flag to
+    match the schema RFC's columns table. Consumers MUST NOT reject a schema
+    only because a column the RFC lists as non-nullable is flagged nullable.
+
 ### Null
 
-11. **Meaning.** Null means that the value is absent in the source, and nothing
+14. **Meaning.** Null means that the value is absent in the source, and nothing
     else.
     - A placeholder that a format's specification defines as "no value" is
-      absent, and producers MUST emit it as null. Examples: `.` in VCF and
-      GFF, `*` and MAPQ 255 in SAM. Each schema RFC lists the placeholders of
-      its formats.
+      absent, and producers MUST emit it as null, when the field's value is
+      a scalar. Examples: `.` for VCF QUAL and GFF score, `*` and MAPQ 255
+      in SAM. When the field's value is a *set* (VCF ID and ALT, a GFF3
+      `Parent` list, GFF column 9), the same placeholder means the set is
+      empty, which is a value, not an absence: producers MUST emit an empty
+      list. "No identifiers" is not "identifiers unknown". Each schema RFC
+      lists the placeholders of its formats and says which case each is.
     - A value that a community convention uses as a placeholder, but the
       format's specification does not define as one, is kept as a value.
       Examples: narrowPeak's `-1`, SAM TLEN 0.
 
-12. **Errors.** A producer that cannot parse or decode a value MUST report an
+15. **Errors.** A producer that cannot parse or decode a value MUST report an
     error. It MUST NOT emit null, or a substitute value, in its place.
     - A relaxed mode that turns such values into null MAY be offered only if
       its output is marked as relaxed (see Future possibilities).
 
-13. **Fill under null.** Some numeric columns are meant to be handed to tensor
+16. **Fill under null.** Some numeric columns are meant to be handed to tensor
     libraries, which cannot take arrays that contain nulls. The schema or
     kernel RFC that defines such a column says so.
     - A producer that emits such a column MUST record a fill value in the field
@@ -203,16 +227,19 @@ child rows that name their parent (like GFF).
     - Because Arrow compute kernels may overwrite the slots under nulls, the
       guarantee holds only for the producer's own output. Producers MUST NOT
       carry `composeq:fill` onto a column they did not write themselves.
+    - A column may have a second kind of null, a position outside the
+      reference, with its own fill under the key `composeq:fill_oob`. RFC
+      0004 defines it; the rules above apply to it in the same way.
 
 ### Fields whose schema varies by file
 
-14. **Lossless catch-all.** When a format has fields whose names or types vary
+17. **Lossless catch-all.** When a format has fields whose names or types vary
     by file, the schema keeps every such field in a catch-all column whose type
     does not depend on the file. The schema RFC defines that type. Examples:
     - the SAM text value of every undeclared tag;
     - GFF attributes as `List<Struct<key, value>>`.
 
-15. **Typed fields.** A schema MAY also expose some of these fields as typed
+18. **Typed fields.** A schema MAY also expose some of these fields as typed
     columns. The set of typed fields and their types MUST be fixed before the
     first batch is produced. The fixed set comes from:
     - the source's header, where the format has one (VCF `##INFO` and
@@ -225,18 +252,22 @@ child rows that name their parent (like GFF).
     - A producer MAY offer to build the declaration by scanning part of the
       input. The declaration it builds MUST be visible to the caller.
     - A value that does not match its declared type MUST be reported as an
-      error (rule 12).
+      error (rule 15).
     - Typed fields SHOULD be nested in one struct column, named by the schema
       RFC (for example `tags`, `info`, `attributes`), so that the top-level
-      columns are the same for every file.
+      columns are the same for every file. They MAY be top-level when the set
+      is fixed by a declared schema rather than discovered from the file, so
+      that no file can introduce a name that collides with a core column:
+      BED attribute columns under a named attribute set (RFC 0003) are such a case,
+      and SAM tags are not.
 
-16. **Integer widths.** Where a format lets the integer width of one field vary
+19. **Integer widths.** Where a format lets the integer width of one field vary
     from record to record (SAM tags do), the typed column uses one width for
     all records, wide enough for the format's range.
 
 ### What a schema represents
 
-17. **Natural values.** A schema represents what a value means, in its natural
+20. **Natural values.** A schema represents what a value means, in its natural
     Arrow type. How a file encodes the value is the producer's concern, and a
     schema RFC does not define codecs.
     - A producer MUST undo an encoding when doing so needs only that field and
@@ -250,15 +281,18 @@ child rows that name their parent (like GFF).
       and hard clips), multi-allelic records split per allele, transcript
       models assembled from GFF rows.
 
-18. **Record granularity.** A base schema has one row per record of the source:
-    one alignment, one VCF record (multi-allelic ALTs kept together), one GFF
-    or GTF line, one BED or bigWig interval. Producers MUST NOT merge, split or
-    drop records, except where the caller asks for a subset (a region query or
-    a filter).
+21. **Record granularity.** A **base schema** is one whose rows are the
+    records of a source format. It has one row per record: one alignment,
+    one VCF record (multi-allelic ALTs kept together), one GFF or GTF line,
+    one BED or bigWig interval. Producers MUST NOT merge, split or drop
+    records, except where the caller asks for a subset (a region query or a
+    filter). A schema that a kernel produces (RFC 0004's dense and summary
+    forms, the outputs of RFCs 0008 and 0009) is not a base schema: what a
+    row is there is the kernel's definition, and this rule does not apply.
 
 ### Names
 
-19. **Style.** Column and struct-field names that a CompoSeq schema defines are
+22. **Style.** Column and struct-field names that a CompoSeq schema defines are
     lowercase `snake_case` and descriptive (`quality_scores`, not `qual`). Keys
     that come from the source's own vocabulary keep their spelling: SAM tag
     names (`NM`), VCF INFO and FORMAT keys (`DP`, `GT`), GFF attribute keys.
@@ -274,31 +308,34 @@ and when.
 | **Arrow metadata** | Hints that help when present and cost nothing when absent | A consumer without it still reads the data correctly |
 | **Out of band** | Facts about the source rather than the stream | Only some consumers want them, and they can ask |
 
-20. **Data first.** A fact that a consumer needs in order to read values
+23. **Data first.** A fact that a consumer needs in order to read values
     correctly MUST be in the data, not only in metadata. Examples: sample
-    identity in a genotype table, which statistic a column holds, the width
-    of a bin. Arrow metadata is dropped by Polars and DuckDB on import and by
+    identity in a genotype table, which statistic a column holds, the extent
+    each element of a binned array covers. "In the data" includes what the
+    data determines: a bin's extent follows from the row's `start`, `end` and
+    the array's length, so no column need state it. Arrow metadata is dropped by Polars and DuckDB on import and by
     DataFusion on Parquet read, so nothing that matters can depend on it.
 
-21. **Metadata as hints.** CompoSeq metadata keys start with `composeq:`, and
+24. **Metadata as hints.** CompoSeq metadata keys start with `composeq:`, and
     their values are UTF-8 strings; a structured value is a JSON document.
     Every key is defined so that its absence has a meaning, and a consumer
     MUST read the data correctly whether or not the key is present. This RFC
-    defines five keys, and a schema or kernel RFC MUST NOT define a new one
+    lists five keys (four it defines, one RFC 0004 defines), and a schema or
+    kernel RFC MUST NOT define a new one
     unless it passes the test in the table above:
 
     | Key | On | Value | When absent |
     | --- | --- | --- | --- |
     | `composeq:base` | position fields | `"0"` or `"1"` (rule 5) | The canonical convention (rule 3) |
-    | `composeq:fill` | numeric fields | the fill written under nulls (rule 13) | No fill is guaranteed |
-    | `composeq:fill_oob` | numeric fields | the fill written under out-of-bounds nulls (RFC 0004) | No out-of-bounds fill is guaranteed |
+    | `composeq:fill` | numeric fields | the fill written under nulls (rule 16) | No fill is guaranteed |
+    | `composeq:fill_oob` | numeric fields | the fill written under out-of-bounds nulls (defined by RFC 0004, listed here) | No out-of-bounds fill is guaranteed |
     | `composeq:schema` | the schema | the schema's name and version, e.g. `sequence/0.1` | Unknown schema |
     | `composeq:contigs` | the schema | JSON array of `{name, length}` in the source's declared order, optionally with `digest`, a GA4GH seqcol digest of the collection | Contigs unknown |
 
     A producer SHOULD set `composeq:schema`, and SHOULD set `composeq:contigs`
     when it knows the reference sequences of its source.
 
-22. **Out of band.** Facts about the source that the stream does not need are
+25. **Out of band.** Facts about the source that the stream does not need are
     not put in it. Examples: a SAM or VCF header, GFF directives, the
     definitions of INFO and FORMAT fields, a sample sheet, the parameters a
     kernel was run with. A producer SHOULD make such facts available through a
@@ -373,7 +410,7 @@ records, and keeping it costs nothing.
 - **The conflict:**
   - NaN would let tensor libraries take signal arrays directly, but it makes
     "no data" indistinguishable from a computed NaN.
-  - Null keeps the meaning narrow (rule 11), but DLPack export fails on arrays
+  - Null keeps the meaning narrow (rule 14), but DLPack export fails on arrays
     that contain nulls.
 - **Tested on 2026-11-17 with pyarrow 26.0.1:**
   - an array containing nulls fails to export;
@@ -383,7 +420,7 @@ records, and keeping it costs nothing.
     [None, values])`);
   - `fill_null` allocates a new buffer.
 
-  Rule 13 makes the third case available to every consumer of producer output.
+  Rule 16 makes the third case available to every consumer of producer output.
 
 **Typed fields in a nested struct.** Top-level typed columns are friendlier
 in SQL. But:
@@ -402,10 +439,10 @@ A projection to top-level columns remains available to readers.
 
 Every typed design surveyed also keeps an untyped remainder.
 
-**Natural values (rule 17).** RFC 0002 already decodes Phred+33 quality strings
+**Natural values (rule 20).** RFC 0002 already decodes Phred+33 quality strings
 into integers. The cost is decoding work in producers, plus a commitment about
 meaning: qualities are integers. The gain is that no schema RFC has to define
-codecs. The boundary in rule 17 (needs only that field, involves no choices)
+codecs. The boundary in rule 20 (needs only that field, involves no choices)
 keeps the rule from absorbing representations that depend on context.
 
 **Doing nothing.** Each schema RFC would settle these questions for its own
@@ -467,9 +504,9 @@ conventions themselves:
     position column, or emit both during a transition;
   - emit `Int64` positions or keep `UInt32`, which consumers must accept
     (rule 7).
-- **RFC 0002** should cite this RFC for rules 6 (logical and physical types),
-  11 and 12 (null) and 20–22 (metadata). This answers its unresolved question
-  about schema metadata.
+- **RFC 0002** cites this RFC for rules 6 (logical and physical types), 14
+  and 15 (null), 11–13 (streams) and 24–25 (metadata); its earlier question
+  about schema metadata is closed by rules 23–25.
 - **Existing Parquet files** carry no `composeq:base` labels. They stay
   readable, and their convention is whatever the producer used. The label
   cannot be added after the fact without knowing that.
@@ -503,7 +540,7 @@ Each schema RFC's conformance suite includes these checks for its columns:
   paths forever, and most data in the wild ends up 1-based despite rule 3.
 - **Fill under null is broken in practice.** For example, the first engine
   transform overwrites it, so consumers end up calling `fill_null` anyway. Then
-  rule 13 adds a constraint on producers that buys nothing.
+  rule 16 adds a constraint on producers that buys nothing.
 - **Requiring declarations for typed fields** makes common workflows (read a
   BAM, look at its tags) so awkward that producers default to scanning without
   showing the result, and typed columns become file-dependent anyway.
@@ -512,16 +549,18 @@ Each schema RFC's conformance suite includes these checks for its columns:
 
 1. **1-based half-open.** Rule 4 excludes it. Should the base key instead allow
    `end` to be labeled `"2"`, or should a separate key mark an exclusive end?
-2. **Key namespace.** Should keys be `composeq:`-prefixed (rule 21), or should
+2. **Key namespace.** Should keys be `composeq:`-prefixed (rule 24), or should
    CompoSeq share datafusion-bio-formats' `bio.` namespace, which already
    carries contigs and header metadata?
 3. **The contigs digest.** Should `digest` in `composeq:contigs` be the seqcol
    top-level digest, or a digest that ignores names and order (seqcol's
    `sorted_name_length_pairs`)? The first identifies a file's reference
    exactly; the second identifies a coordinate system.
-4. **Out of bounds.** Signal and slicing outputs have a third state, a position
-   past the end of the reference, next to "no data". Does it need a second fill
-   key here, or only in RFCs 0004 and 0008?
+4. **Catch-all column names.** Each schema names its lossless catch-all
+   (rule 17) for itself: `rest` (0003), `info_undeclared` (0005),
+   `tags_other` (0006), `attribute_pairs` (0007). Each name says what that
+   column holds, and a uniform suffix would say less; whether to standardize
+   the pattern anyway is deferred.
 
 ## Future possibilities
 
@@ -547,7 +586,7 @@ Each schema RFC's conformance suite includes these checks for its columns:
     which is what bare `chrom` strings are today, only stated.
   - **Coordinates as part of the type.** 0-based half-open is a property of
     the type, so the `composeq:base` label (rule 5) is not needed.
-  - **Composition.** A structured locus (the note after rule 2) is
+  - **Composition.** A structured locus (the note at the head of Locus columns) is
     `Struct<outer: Interval, parts: List<Interval>>`. A related locus is a
     field of locus type (`mate: Interval`). A set of loci is
     `FixedSizeList<Locus, n>`, or a `Struct` whose field names are the roles
