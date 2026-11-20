@@ -160,7 +160,7 @@ Future possibilities).
    `A↔T`, `C↔G`, and the IUPAC ambiguity codes `R↔Y`, `K↔M`, `B↔V`, `D↔H`;
    `S`, `W`, `N` map to themselves. Lowercase letters map to the lowercase
    complement, so soft-masking survives. Every other byte (`U`, `*`, `-`,
-   `.`, and anything outside the table) maps to itself: RFC 0002 rule 4 keeps
+   `.`, and anything outside the table) maps to itself: RFC 0002 rule 3 keeps
    `U` as written rather than reading it as `T`, and a complement that turned
    `U` into `A` on one strand would be inconsistent with that.
    Producers MUST NOT report an error for a byte with no complement.

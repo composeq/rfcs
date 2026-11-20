@@ -131,7 +131,7 @@ parent.
    **physical** types that may carry it. Conformance is to the logical type: two
    streams that differ only in which of the equivalent physical types they use
    are equivalent, and consumers MUST accept every physical type the schema RFC
-   lists.
+   lists, except one the schema RFC marks as optional for consumers.
 
 6. **Positions** are integers: `Int32`, `UInt32` or `Int64`, all of which
    consumers MUST accept. Producers SHOULD emit `Int64` because some chromosomes
@@ -163,7 +163,8 @@ parent.
       number, `*` in a name, MAPQ 255 in a 0–254 quality).
     - For a field that represents a collection of values (VCF ID and ALT, a GFF3
       `Parent` list, GFF column 9), a source format's "no value" placeholder
-      SHOULD translate to an empty list, not a null.
+      SHOULD translate to an empty list, not a null, unless a schema RFC specifies
+      otherwise.
     - If a "no value" placeholder is itself a valid value of the field
       (narrowPeak's `-1`, TLEN `0`) it MUST be kept, because it could represent
       data. Each schema RFC lists its formats' placeholders and says which case
@@ -214,7 +215,7 @@ parent.
     consumers MUST look columns up by name, not position. Consumers MUST NOT
     depend on the name of a list's child field. Producers SHOULD set each
     field's `nullable` flag to match the schema RFC's table, and consumers MUST
-    NOT reject a schema only because a non-nullable column is flagged nullable.
+    NOT reject a schema only because a column's flag differs from the RFC.
 
 16. **Metadata.** Arrow metadata is unreliable: it is dropped by Polars and
     DuckDB on import and by DataFusion on Parquet read. Therefore Arrow metadata
@@ -418,7 +419,7 @@ Each schema RFC's conformance suite includes these checks for its columns:
   and filling its nulls at hand-off with the declared value gives the same
   tensor whether or not the stream was written to Parquet;
 - `strand` keeps `?` and maps `.` to null;
-- a stream whose non-nullable columns are flagged nullable, and whose batches
+- a stream whose `nullable` flags differ from the table, and whose batches
   vary in size, is accepted.
 
 ## What would make this a mistake

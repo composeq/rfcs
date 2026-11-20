@@ -305,7 +305,7 @@ identity part empty, which is what most BED-like annotations are once given a
     lines are dropped.
 
 22. All string values are UTF-8. Invalid UTF-8 MUST be reported as an error,
-    not replaced (as RFC 0002 rule 6). Lines ending in CRLF MUST be accepted,
+    not replaced (as RFC 0002 rule 5). Lines ending in CRLF MUST be accepted,
     and the `\r` MUST NOT appear in any value.
 
 ## Rationale and alternatives

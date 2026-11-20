@@ -137,7 +137,7 @@ schema (and MAY project to RFC 0002's columns plus the tags).
    generate names. Whether producers emit the generated name or null is the
    producer's choice, stated out of band; see rule 22.)
 
-5. **`sequence`** is SEQ, with RFC 0002 rule 4's definition: every character
+5. **`sequence`** is SEQ, with RFC 0002 rule 3's definition: every character
    kept as parsed, including case, `=` and `.`. The sequence is in the
    orientation the file stores it, which for a reverse-strand record (0x10) is
    the reverse complement of the read as sequenced. Producers MUST NOT
@@ -145,7 +145,7 @@ schema (and MAY project to RFC 0002's columns plus the tags).
    not allow an empty SEQ, so `""` does not occur from these sources; it keeps
    its RFC 0002 meaning (an empty sequence) for others.
 
-6. **`quality_scores`** is QUAL, with RFC 0002 rule 5's definition: one Phred
+6. **`quality_scores`** is QUAL, with RFC 0002 rule 4's definition: one Phred
    score per base as `uint8`, decoded from Phred+33 (SAM) or taken as stored
    (BAM, CRAM). `*` MUST be emitted as null. When `sequence` is null,
    `quality_scores` MUST be null. When both are present, their lengths MUST be
@@ -290,7 +290,7 @@ on the source.
     - A declaration of any integer type (`c` through `I`) means "integer";
       a value stored at any width matches it. Likewise any integer `B` subtype
       matches a `B` integer declaration. `B:f` matches only `B:f`.
-    - String and list columns follow RFC 0002 rule 7 for equivalent physical
+    - String and list columns follow RFC 0002 rule 6 for equivalent physical
       types.
     - This table is the whole of what the schema says about a tag: its Arrow
       type follows from its declared SAM type and nothing else. What a tag
