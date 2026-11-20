@@ -20,12 +20,10 @@ We define the conventions shared by CompoSeq schema RFCs. They are:
   those logical types;
 - a canonical coordinate convention, and a method to declare an alternative
   convention;
-- how consumers should interpret Arrow streams: batch size as an upper bound,
-  lookup by name,
-  list child names, and nullable flags;
-- the semantics of null in nullable columns, what a producer does with a value
-  it cannot represent, and fill-in values to use in numeric arrays meant for
-  tensors;
+- conventions around Arrow streams: batch size as an upper bound, lookup by 
+  name, list child names, and nullable flags;
+- the semantics of null in nullable columns, and fill-in values when
+  transferring numeric arrays to tensors;
 - how fields that vary from source to source (SAM tags, VCF INFO, GFF
   attributes) are declared and typed;
 - the naming style for columns;
@@ -108,7 +106,7 @@ parent.
    **half-open**: `start` is the 0-based index of the first base, `end` one past
    the last, `end − start` the length, and `start == end` an empty interval;
    `pos` is the 0-based index of the base. A position column with no
-   `composeq:base` label is canonical.
+   `composeq:base` label (rule 4) is canonical.
 
 4. **1-based output.** A producer MAY emit **1-based closed** positions when a
    caller asks, so that a data source can answer a query in the convention the
@@ -194,10 +192,11 @@ parent.
     does not fit the declared type is an error (rule 11). How a producer
     arrives at the declaration is its own concern. Each schema RFC says which
     types such a column may have, and the shape of a column that gathers the
-    undeclared remainder if one is offered. Variable columns of an open-ended
+    undeclared remainder if one is offered; a value neither declared nor
+    gathered is not in the stream. Variable columns of an open-ended
     set SHOULD be nested in one struct (`tags`, `info`, `attributes`) so that a
     source's own keys never collide with the schema's columns; a set the format
-    itself fixes (BED's standard columns) is flat.
+    itself fixes (BED's standard columns) can be flat.
 
 ### Names
 
@@ -259,8 +258,7 @@ labeled every position column with its index base (`"0"` or `"1"`) and required
 consumers that combine inputs to check the labels. Both were more than the
 mission needs. Since an unlabeled column is canonical, a `"0"` label carries no
 information; only 1-based output needs a mark, and only on `start` and `pos`,
-because
-`end` is the same number either way. And no consumer can be required to check a
+because `end` is the same number either way. And no consumer can be required to check a
 label that Polars and DuckDB drop on import (tested 2026-11-17 with pyarrow
 26.0.1, Polars 2.1.0, DuckDB 2.0.0, DataFusion 55.0.0: only pyarrow and
 DataFusion keep field metadata, and both lose it on some operation). So rule 4
@@ -269,9 +267,9 @@ it: the data that survives engines is canonical by construction. The
 alternative, no 1-based output at all, would lose oxbow's `coords="11"`, which
 its users rely on; the cost of keeping it is one key and one MUST NOT.
 
-**`end` despite being a reserved word.** `end` must be quoted in DuckDB and
-DataFusion SQL (`SELECT "end"`), which is a cost every query on these schemas
-pays. The alternatives (`stop`, `end_pos`) would break the one locus convention
+**`end` despite being a reserved word.** `end` must be quoted in DuckDB SQL and
+often in DataFusion (`SELECT "end"`), which is a cost every query on these
+schemas pays. The alternatives (`stop`, `end_pos`) would break the one locus convention
 the member projects already share (bioframe, polars-bio, GIQL, oxbow), and the
 transpilers already quote it.
 
@@ -295,8 +293,8 @@ meaning narrow but DLPack rejects arrays with nulls. An earlier draft had
 producers write a fill under their nulls and promised zero-copy hand-off; `take`
 and a Parquet round trip overwrite that fill with 0 while keeping the key, so
 the promise held only for fresh output. Writing the fill at hand-off costs one
-pass over the null slots, which every alternative also paid, and depends on
-nothing a producer or kernel did. The measurements behind this (which pyarrow
+pass over the null slots, which the producer-written fill also paid, and
+depends on nothing a producer or kernel did. The measurements behind this (which pyarrow
 operations keep a fill under nulls and which replace it) are recorded with the
 signal schema's dense form, the column this bites.
 
@@ -324,6 +322,13 @@ Genomics, ADAM) loses `H` from `B`, so the shape should keep the source's type
 text. Nesting the declared fields keeps the top level the same for every stream
 and avoids a tag or INFO key colliding with a core column; a set the format
 itself fixes (BED) cannot collide, so it may be flat.
+
+**Source facts out of band, not in metadata.** A header in a metadata key harms
+no consumer that ignores it, but it promises what metadata cannot keep: the
+header survives IPC and nothing else, so a tool that reads it works on fresh
+output and fails after the first engine. A side channel makes the dependency
+visible, and keeps the stream's metadata small enough that dropping it costs
+nothing.
 
 **Natural values (Scope).** RFC 0002 already decodes Phred+33 quality strings
 into integers. The cost is decoding work in producers, plus a commitment about
@@ -485,10 +490,10 @@ Each schema RFC's conformance suite includes these checks for its columns:
 
   The cost is engine support. Struct columns are second-class in SQL engines
   today: predicate pushdown, statistics and joins on struct fields are weaker
-  than on flat columns, and Polars drops extension metadata on import. GeoArrow
-  faced the same situation and answered it with both a native struct encoding
-  and a flat-column escape hatch (GeoParquet's `covering`), then got engines to
-  adopt the type. The same path applies here: the extension type is the model,
+  than on flat columns, and DuckDB decodes extension types to their storage
+  type on import. GeoArrow faced the same situation and answered it with both a
+  native struct encoding and a serialized escape hatch (WKB), then got engines
+  to adopt the type. The same path applies here: the extension type is the model,
   the flat columns of this RFC are the projection that engines already
   understand, and the mapping between the two is mechanical. Until the type
   exists, a table-level metadata key naming a table's locus columns, modeled on
