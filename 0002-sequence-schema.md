@@ -51,7 +51,7 @@ This RFC specifies a data type: column names, types, nullability and the meaning
 of each field. The contract is the Arrow stream. How the data is stored and
 optional reader modes are out of scope, and are left to future RFCs (see Future
 possibilities). This RFC follows RFC 0001; its rules are cited by number as
-"0001 rule *n*", and schema metadata is 0001's (rules 23–25).
+"0001 rule *n*", and schema metadata is 0001's (rule 16).
 
 This schema covers reading a whole FASTA or FASTQ source, one row per record.
 This RFC does not specify the output of region queries (i.e., slices) on
@@ -127,7 +127,7 @@ encoding of string values.
 6. **Encoding.** All string values are UTF-8, as Arrow requires. If the input
    contains bytes that are not valid UTF-8, the producer MUST report an error.
    It MUST NOT replace the value with null or with substitute characters
-   (0001 rule 15).
+   (0001 rule 11).
 
 ### Physical types
 
@@ -143,8 +143,8 @@ on this.
    `List` or `LargeList` with `UInt8` values. Consumers MUST accept `Utf8`,
    `LargeUtf8`, `List` and `LargeList`, and SHOULD accept `Utf8View`, which some
    Arrow implementations do not yet support. Two schemas that differ only in
-   which of them they use are conformant and equivalent (0001 rule 6). List
-   child names follow 0001 rule 12.
+   which of them they use are conformant and equivalent (0001 rule 5). List
+   child names follow 0001 rule 15.
 8. Recommended defaults:
    - FASTA `sequence` SHOULD be `LargeUtf8`. A FASTA record can be a whole
      chromosome, and some chromosomes (in lungfish and salamanders, for example)
@@ -165,7 +165,7 @@ on this.
    would exceed the 32-bit offset limit. It has to end the batch early instead,
    even if that leaves fewer rows than the requested batch size. In general, a
    requested batch size is interpreted as the largest number of rows a batch may
-   have (0001 rule 11). Consumers MUST NOT assume every batch before the last
+   have (0001 rule 15). Consumers MUST NOT assume every batch before the last
    has exactly that many rows. Neither `Utf8` nor `Utf8View` can store a single
    value longer than 2³¹−1 bytes, so a producer using either one MUST report an
    error for such a value.
@@ -174,13 +174,13 @@ on this.
 
 10. Producers MUST NOT emit nulls in `name` or `sequence`.
 11. A null `quality_scores` means the source format has no quality scores, and
-    it means nothing else (0001 rule 14). A FASTQ producer MUST NOT emit nulls in
+    it means nothing else (0001 rule 10). A FASTQ producer MUST NOT emit nulls in
     `quality_scores`. A FASTA producer that emits `quality_scores` MUST emit
     only nulls in it.
 12. Producers SHOULD set each Arrow field's `nullable` flag to match the table
     above. A FASTQ producer MAY flag `quality_scores` non-nullable. Consumers
     MUST NOT reject a schema only because a non-nullable column is flagged
-    nullable (0001 rule 13).
+    nullable (0001 rule 15).
 
 ### Mapping from FASTA and FASTQ
 
@@ -208,9 +208,9 @@ columns.
 
 ### Metadata
 
-15. Producers SHOULD set `composeq:schema` to `sequence/0.1` (0001 rule 24).
+15. Producers SHOULD set `composeq:schema` to `sequence/0.1` (0001 rule 16).
     This RFC defines no metadata key of its own; facts about the source are
-    out of band (0001 rule 25; see Future possibilities).
+    out of band (0001 rule 16; see Future possibilities).
 
 ## Rationale and alternatives
 
@@ -298,7 +298,7 @@ revisited for each new format. What storage has to preserve is the Arrow schema
 itself. Writers that keep it (Parquet writers in arrow-rs and pyarrow store it
 in the file; Lance and Vortex are Arrow-native) round-trip this schema without
 loss, up to the string types that rule 7 treats as equivalent. Whether
-metadata survives storage is addressed by 0001 rule 23: nothing a consumer
+metadata survives storage is addressed by 0001 rule 16: nothing a consumer
 needs may depend on it.
 
 ## Prior art
@@ -499,12 +499,12 @@ test whole-file reads only, not region queries (see Scope). They will cover:
   variant schemas.
 
 - **Reader conventions.** Batch size as an upper bound (rule 9), list child
-  names and nullable flags are now 0001 rules 11–13. Other reader behavior
+  names and nullable flags are now 0001 rule 15. Other reader behavior
   that every schema shares could join them there.
 
 - **Facts about the source.** RFC 0001 settled where metadata lives: the
-  schema identifier is `composeq:schema = sequence/0.1` (0001 rule 24), and
-  facts about the source go out of band (0001 rule 25). Three such facts were
+  schema identifier is `composeq:schema = sequence/0.1` (0001 rule 16), and
+  facts about the source go out of band (0001 rule 16). Three such facts were
   raised while drafting this RFC and are worth exposing through the side
   channel, since the table no longer shows them:
 

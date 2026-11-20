@@ -83,9 +83,9 @@ Future possibilities).
 
 1. **Query table.** A table with the locus columns of RFC 0001 rule 1:
    `chrom`, `start`, `end` and optionally `strand`, typed per RFC 0001 rules
-   7–9. It MAY carry further columns. Coordinates are 0-based half-open (RFC
+   6–8. It MAY carry further columns. Coordinates are 0-based half-open (RFC
    0001 rule 3). A producer MAY accept a query table labeled 1-based closed
-   (RFC 0001 rules 4–5) and MUST then interpret it accordingly.
+   (RFC 0001 rule 4) and MUST then interpret it accordingly.
    - A query with `end < start` is an error.
    - A query with `end == start` is allowed and yields an empty slice.
    - Queries MAY repeat, overlap, or appear in any order. Producers MUST NOT
@@ -101,7 +101,7 @@ Future possibilities).
      length is the contig length; or
    - a **signal source**: a table or file in RFC 0004's signal schema, with
      one or more tracks, and a contig list with lengths (`composeq:contigs`,
-     RFC 0001 rule 24; a side channel such as `chrom_sizes`, RFC 0001 rule 25; or
+     RFC 0001 rule 16; a side channel such as `chrom_sizes`, RFC 0001 rule 16; or
      the
      file's own header).
 
@@ -186,14 +186,13 @@ Future possibilities).
     conditions as the ragged sequence form in rule 6.
 
 11. **No data and out of bounds.** A position inside the contig with no value
-    in the source is null, with `composeq:fill` written under it (RFC 0001
-    rule 16). A position outside the contig, present only under `pad`, is
-    also null, with the value of the field metadata key `composeq:fill_oob`
-    written under it. Producers MUST set both keys on every track column they
-    emit, in the same format as `composeq:fill`. The two fills MAY be equal
-    (RFC 0004 rule 11). For an integer `T` there is no NaN, so both fills are
-    declared integers; which integer is the producer's choice, as RFC 0001
-    rule 16 already allows. A consumer that needs to know which null is
+    in the source is null (RFC 0001 rule 12); a position outside the contig,
+    present only under `pad`, is also null. Producers SHOULD set
+    `composeq:fill` and `composeq:fill_oob` on every track column they emit,
+    to say what each kind of null stands for; a consumer writes those fills
+    in at tensor hand-off (RFC 0001 rule 12, RFC 0004 rule 11). The two fills
+    MAY be equal. For an integer `T` there is no NaN, so both fills are
+    integers; which is the producer's suggestion and the consumer's choice. A consumer that needs to know which null is
     padding and which is no data has what it needs in the row: the echoed
     `start` and `end` and the contig length in `composeq:contigs` bound the
     padding exactly, so no mask or pad-width column is defined. The same
@@ -205,7 +204,7 @@ Future possibilities).
 
 13. **Strand-paired tracks.** That two tracks are the `+` and `-` strands of
     one measurement is a fact a consumer needs in order to read a `-` strand
-    row correctly, so it is carried in the data (RFC 0001 rule 23), not in
+    row correctly, so it is carried in the data (RFC 0001 rule 16), not in
     metadata. A strand-paired track is one column of type
     `Struct<plus: FixedSizeList<T>[L], minus: FixedSizeList<T>[L]>`, named as
     RFC 0004 names the track, and sitting where a plain track's `values` list
@@ -220,10 +219,10 @@ Future possibilities).
 ### Metadata
 
 14. The output schema SHOULD set `composeq:schema` to `slice/0.1` and SHOULD
-    carry the source's `composeq:contigs` (both RFC 0001 rule 24). This RFC
+    carry the source's `composeq:contigs` (both RFC 0001 rule 16). This RFC
     defines no metadata key of its own. The out-of-bounds policy in force is
     a parameter of the operation and is reported out of band (RFC 0001 rule
-    25); its effect is already in the data: under `pad` every window has its
+    16); its effect is already in the data: under `pad` every window has its
     query width and padded positions are `N` bytes or nulls over
     `composeq:fill_oob`, and under `drop` the dropped rows are absent. A
     producer SHOULD expose the policy through the same side channel as other
@@ -238,9 +237,10 @@ Future possibilities).
     `(N, L)` array. Consumers MUST
     take the child through the array's offset (`flatten()` in pyarrow), not
     the raw child, because a sliced array keeps the full child buffer. For
-    signal columns the consumer drops the validity bitmap and relies on rule
-    11's fills (RFC 0001 rule 16). This is not a requirement on producers
-    beyond rules 6, 10 and 11.
+    signal columns the consumer first writes the fills of rule 11 into the
+    null slots, in place when it owns the buffer, and then drops the validity
+    bitmap (RFC 0001 rule 12). This is not a requirement on producers beyond
+    rules 6, 10 and 11.
 
 ## Rationale and alternatives
 
@@ -285,8 +285,8 @@ pybbi and pybigtools return `float64` for everything; widening buys nothing
 for data stored as `float32`, and casting an integer depth track to float
 would make slicing the one place in the series that changes a type.
 
-**Null plus two fills, rather than NaN or 0.** RFC 0001 rule 16 already
-settles no-data as null with a declared fill. Out of bounds is a third state:
+**Null plus two fills, rather than NaN or 0.** RFC 0001 rule 12 already
+settles no-data as null, with a declared fill the consumer applies. Out of bounds is a third state:
 pybbi and pybigtools keep it separate (`missing` vs `oob`), GenVarLoader and
 tangermeme collapse both to 0. Collapsing loses the ability to mask padding in
 a loss. A second key keeps the distinction without a second column. Whether a
@@ -298,7 +298,7 @@ axis on reverse-complement augmentation, which permutes tasks for any
 for any number of tracks and never by accident. It is carried as a struct
 rather than as a `composeq:strand_pair` key because a
 consumer that lost the key would read a `-` strand row with its channels
-crossed, which is exactly what RFC 0001 rule 23 forbids: Polars and DuckDB
+crossed, which is exactly what RFC 0001 rule 16 forbids: Polars and DuckDB
 drop field metadata on import, but a struct's children keep their names
 everywhere.
 
@@ -417,9 +417,10 @@ the sequence source and, where it applies, the signal source. It covers:
 - **Reverse complement of IUPAC and soft-masked bytes:** `acgtRYKMBVDHSWN*-`
   round-trips through rule 8 and back.
 - **No data versus out of bounds in signal:** a window spanning a bigWig gap
-  and the contig end has nulls in both places, `composeq:fill` under the
-  first and `composeq:fill_oob` under the second, and the values buffer
-  re-wrapped without a bitmap exports through DLPack.
+  and the contig end has nulls in both places; `composeq:fill` names the fill
+  for the first and `composeq:fill_oob` for the second, and after the consumer
+  writes them in and drops the bitmap the values buffer exports through
+  DLPack.
 - **Strand pair:** for a strand-paired struct column, a `-` query returns the
   partner strand's reversed values in each child; for the same two tracks as
   plain columns, each column is reversed in place.
@@ -453,16 +454,17 @@ the sequence source and, where it applies, the signal source. It covers:
 ## Unresolved questions
 
 1. **Out-of-bounds representation.** This RFC uses RFC 0004's definition
-   (its rule 11: null, with `composeq:fill_oob` written underneath). Still
-   open, jointly with RFC 0004: whether out-of-bounds should instead be a
-   non-null value equal to `fill_oob`.
+   (its rule 11: null, with `composeq:fill_oob` naming the fill). Still open,
+   jointly with RFC 0004: whether out-of-bounds should instead be a non-null
+   value equal to `fill_oob`, and how a consumer tells the two kinds of null
+   apart once `composeq:contigs` is lost (RFC 0004's unresolved question on
+   this).
 2. **Schema name.** One `slice/0.1` for both sources, or `sequence-slice` and
    `signal-slice`.
 
 ## Future possibilities
 
-- **One-hot encoding** of a sequence column, as a derived view (RFC 0001
-  rule 20) that applies to any sequence column and not only to slices, which
+- **One-hot encoding** of a sequence column, as a derived view (RFC 0001, Scope) that applies to any sequence column and not only to slices, which
   is why it is not a rule of this operation. An earlier draft specified it
   here; the decisions it made are worth keeping when it is specified: a
   column `one_hot` of the canonical extension type `arrow.fixed_shape_tensor`
@@ -501,5 +503,5 @@ the sequence source and, where it applies, the signal source. It covers:
 - **Alphabets other than DNA.** Protein and RNA one-hot, with their own
   complement rules (none for protein). A non-default alphabet would be
   expressed in the data, as the tensor's `dim_names` or a differently named
-  axis, or declared as a parameter out of band (RFC 0001 rule 25), not as a
+  axis, or declared as a parameter out of band (RFC 0001 rule 16), not as a
   metadata key.

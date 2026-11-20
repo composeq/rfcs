@@ -66,7 +66,7 @@ This RFC specifies the interval type: its columns, their logical types and
 nullability, and how attribute columns are declared. It then specifies how
 BED3 through BED12, BED*n*+ and BED*n*+*m* text, bigBed, the ENCODE peak
 formats (narrowPeak, broadPeak, gappedPeak), BEDPE and Picard interval_list map
-onto it, one row per record (RFC 0001 rule 21). Any source of intervals (a
+onto it, one row per record. Any source of intervals (a
 UCSC table dump, an ENCODE download, a bioframe or GIQL table) MAY produce the
 type directly, keeping the meaning of each column. bedGraph and bigWig are
 signal formats (RFC 0004); GFF and GTF are feature annotations (RFC 0007).
@@ -77,16 +77,16 @@ the query are out of scope.
 
 | Column   | Logical type | Nullable | Meaning |
 | -------- | ------------ | -------- | ------- |
-| `chrom`  | string       | no       | reference sequence (RFC 0001 rule 8) |
-| `start`  | integer      | no       | first base, 0-based (RFC 0001 rules 3, 5) |
+| `chrom`  | string       | no       | reference sequence (RFC 0001 rule 7) |
+| `start`  | integer      | no       | first base, 0-based (RFC 0001 rules 3–4) |
 | `end`    | integer      | no       | one past the last base |
-| `strand` | string       | yes      | `+`, `-`, `?`; null when unstranded (RFC 0001 rule 9); present when the source has it |
+| `strand` | string       | yes      | `+`, `-`, `?`; null when unstranded (RFC 0001 rule 8); present when the source has it |
 | `name`   | string       | yes      | an identifier for the record; present when the source has it |
 | *attributes* … | declared | declared | any further property of the interval (rule 5) |
 
 1. **Locus.** Every record has `chrom`, `start` and `end`, non-null, and has
    `strand` when the source carries one. Names, coordinate convention, labels
-   and logical types follow RFC 0001 rules 1, 3–5 and 7–9: `start` and `end`
+   and logical types follow RFC 0001 rules 1, 3–4 and 6–8: `start` and `end`
    carry `composeq:base`, positions SHOULD be `Int64`, and `strand` keeps `?`
    distinct from null.
 
@@ -94,26 +94,26 @@ the query are out of scope.
    producer MUST report an error for `end < start` in the canonical
    convention and MUST NOT silently swap or drop the record.
 
-3. **Chromosome dictionary.** When the source declares its reference
-   sequences, or the caller supplies a contig list that stands in for a
-   declaration, a producer SHOULD emit `chrom` as a `Dictionary` in that
-   order (RFC 0001 rule 8). A source with no declaration (BED text) gives
-   plain strings.
+3. **Chromosome dictionary.** A producer MAY emit `chrom` as a `Dictionary`
+   (RFC 0001 rule 7). The caller chooses the order, so that tables it means
+   to join share one dictionary; a source's own declaration (a bigBed
+   chromosome tree, an interval_list `@SQ` header) is one order a producer
+   can offer, not the default.
 
 4. **Name.** `name` is a string that identifies the record within its source.
    It has no uniqueness guarantee. A source that has no name field has no
    `name` column.
 
 5. **Attributes.** Any other property of an interval is an **attribute
-   column**: a typed, top-level column named per RFC 0001 rule 22. The set of
+   column**: a typed, top-level column named per RFC 0001 rule 14. The set of
    attribute columns and their types MUST be fixed before the first batch,
    from one of: the source's own declaration (bigBed autoSql), a named
    attribute set of this RFC (rule 12), or a declaration by the caller. Attribute
    columns are top-level rather than nested because their set is declared, not
    discovered from the file, so no file can introduce a name that collides
-   with a core column (RFC 0001 rule 18); a declared name equal to a core
+   with a core column (RFC 0001 rule 13); a declared name equal to a core
    column name is an error. A value that does not parse as the declared type
-   is an error (RFC 0001 rule 15). A producer MAY emit only a subset of the
+   is an error (RFC 0001 rule 11). A producer MAY emit only a subset of the
    columns a source has, and consumers MUST look columns up by name.
 
 6. **Positions and offsets among attributes.** An attribute that names a base
@@ -134,10 +134,10 @@ the query are out of scope.
    another (RFC 0007's child rows), but an interval table uses this one.
 
 8. **Catch-all.** A producer that does not type every field of its source
-   keeps the untyped remainder in a column `rest` of logical type
-   list<string>, one element per field in source order (RFC 0001 rule 17). An
-   empty field is `""`, not null. A producer MAY omit `rest` when every field
-   is typed.
+   MAY keep the untyped remainder in a column `rest` of logical type
+   list<string>, one element per field in source order (RFC 0001 rule 13). An
+   empty field is `""`, not null. A field neither typed nor kept in `rest`
+   is not in the stream.
 
 ### Sets of loci (BEDPE)
 
@@ -165,7 +165,7 @@ the query are out of scope.
     table, the rows on it cover `[0, length)` in order, with neither gap nor
     overlap, and all rows but the last on a contig have the same width. The
     last row is truncated at the contig length, never dropped or padded. Rows
-    are in contig order (RFC 0001 rule 8), then by `start`, so a row's number
+    are in contig order (RFC 0001 rule 7), then by `start`, so a row's number
     identifies its tile. The tile width is `end − start` of any row that is
     not the last on its contig; no producer declares it. A tiling is fully
     determined by its contigs and width, so a producer MAY omit it and a
@@ -192,7 +192,7 @@ the query are out of scope.
 
    `p_value` and `q_value` are −log10 values. `-1` in `p_value`, `q_value`
    and `peak` is a community convention for "unused" and MUST be kept as `-1`
-   (RFC 0001 rule 14). A producer SHOULD also accept the plain forms
+   (RFC 0001 rule 10). A producer SHOULD also accept the plain forms
    `bed3`…`bed12`, `bedN+` (standard attributes plus `rest`) and `bedN+M`
    (`M` untyped string attributes named `field1`…`fieldM`, TBD).
 
@@ -205,7 +205,7 @@ reading BED and nothing else.
 13. **Text.** Fields are tab-separated. A producer MAY accept runs of spaces
     as separators but MUST then reject empty fields, since they cannot be told
     apart. Lines starting with `#` are comments; `browser` and `track` lines
-    are skipped and SHOULD be available out of band (RFC 0001 rule 25). The
+    are skipped and SHOULD be available out of band (RFC 0001 rule 16). The
     number of standard columns is given by the declaration, not inferred from
     the first line; a line with fewer fields than declared is an error.
 
@@ -246,7 +246,7 @@ reading BED and nothing else.
     differs from `blockCount`, or when a trailing comma is followed by a
     non-empty element. A single trailing comma is allowed, as BEDv1 permits.
     Physical types: `List` or `LargeList` over an integer type (RFC 0001 rule
-    7); producers SHOULD use `List<Int64>`.
+    6); producers SHOULD use `List<Int64>`.
 
 18. **Columns beyond BED12 and `.`.** Fields beyond the standard columns are
     attributes (rule 5) typed from an autoSql declaration, a named set (rule
@@ -273,7 +273,7 @@ reading BED and nothing else.
     | `T[]`, `T[field]`          | `List<T>`                           |
 
     A name from autoSql keeps its spelling (source vocabulary, RFC 0001 rule
-    22), except that the first twelve fields of a declaration matching UCSC's
+    14), except that the first twelve fields of a declaration matching UCSC's
     `bedAsDef` are the standard columns of rule 14. `object`, `table` and
     `simple` composites are not supported; a producer MUST report an error for
     them (TBD).
@@ -281,16 +281,16 @@ reading BED and nothing else.
 20. **bigBed.** `chrom`, `start`, `end` come from the record's chromosome id
     and `u32` positions; the `rest` string is split on tabs and typed by the
     file's autoSql (rule 19) or kept as `rest`. The chromosome tree gives
-    `composeq:contigs` (RFC 0001 rule 24) and the `chrom` dictionary (rule 3);
-    the autoSql text is available out of band (RFC 0001 rule 25).
+    `composeq:contigs` (RFC 0001 rule 16) and the `chrom` dictionary (rule 3);
+    the autoSql text is available out of band (RFC 0001 rule 16).
 
 21. **interval_list.** The five fields are contig, 1-based closed start,
     1-based closed end, strand and name. A producer emits `start = start − 1`
     and `end = end`, labeled `"0"`/`"1"`; a zero-length interval written as
     `start = end + 1` becomes `start == end`. Strand is `+` or `-` and never
     null; htsjdk rejects `.`, and so does a producer. The `@SQ` lines give
-    `composeq:contigs` (RFC 0001 rule 24); the rest of the header is available
-    out of band (RFC 0001 rule 25).
+    `composeq:contigs` (RFC 0001 rule 16); the rest of the header is available
+    out of band (RFC 0001 rule 16).
 
 22. **1-based output.** When the caller asks for 1-based closed output (RFC
     0001 rule 4), every position column (`start`, `thick_start`, `start1`,
@@ -301,31 +301,31 @@ reading BED and nothing else.
 
 23. Producers SHOULD set `composeq:schema` to `interval/0.1`, and SHOULD set
     `composeq:contigs` when the source declares its reference sequences or the
-    caller supplies a contig list (RFC 0001 rule 24). This RFC defines no
+    caller supplies a contig list (RFC 0001 rule 16). This RFC defines no
     metadata key of its own. The declaration a producer typed attributes from
     is not recorded in metadata: everything a consumer needs from it is in the
-    column names and types (RFC 0001 rule 23), and the declaration itself, the
+    column names and types (RFC 0001 rule 16), and the declaration itself, the
     track lines and the autoSql text are facts about the source that a producer
-    SHOULD make available out of band (RFC 0001 rule 25).
+    SHOULD make available out of band (RFC 0001 rule 16).
 
 ## Rationale and alternatives
 
 **`snake_case` names rather than UCSC's camelCase.** UCSC names are the source
-vocabulary, which RFC 0001 rule 22 preserves for keys like SAM tags. But BED
+vocabulary, which RFC 0001 rule 14 preserves for keys like SAM tags. But BED
 column names are not keys in the data: BED text has no header, and the same
 field is `itemRgb` in the FAQ and `reserved` in `bedAsDef`, `blockStarts` in
 one and `chromStarts` in the other. Fixing the names to this RFC's spelling
 makes a bigBed and its BED text read the same, which no reader surveyed
 achieves today. The cost is a rename for oxbow, polars-bio and bioframe users.
 
-**Blocks as lists, `item_rgb` as three bytes.** RFC 0001 rule 20 requires
+**Blocks as lists, `item_rgb` as three bytes.** RFC 0001, Scope requires
 undoing an encoding that needs only the field itself: a comma-joined list to a
 list, a color triple to three integers. oxbow already does both; rtracklayer
 does the equivalent in R. Keeping strings (datafusion-bio-formats, pyranges,
 duckhts) pushes the parse to every consumer.
 
 **`block_starts` relative to `start`.** The file stores offsets; making them
-absolute would need `start` (a second field), which crosses RFC 0001 rule 20's line, and
+absolute would need `start` (a second field), which crosses RFC 0001, Scope's line, and
 would make the column a position column that changes with the convention.
 rtracklayer also keeps blocks relative.
 
@@ -340,10 +340,10 @@ would make the 0–1000 display score, which is the field's defined meaning, loo
 like a measurement; a string defers parsing. The rule 15 escape (declare
 `score` as `float`) covers files with float scores without changing the
 default. `Int64` over `UInt16` because files use negative and large scores, and
-because `Int64` is the position type already recommended by RFC 0001 rule 7.
+because `Int64` is the position type already recommended by RFC 0001 rule 6.
 
 **`0` in `item_rgb` as null.** BEDv1 defines `0` as uninformative, which RFC
-0001 rule 14 turns into null. oxbow emits `[0, 0, 0]`, which is black and
+0001 rule 10 turns into null. oxbow emits `[0, 0, 0]`, which is black and
 indistinguishable from a feature colored black. rtracklayer's NA is the
 precedent followed here.
 
@@ -365,7 +365,7 @@ and an offset attribute (rule 6), which no Arrow type expresses and every
 coordinate conversion needs, and blocks as the representation of a structured
 locus (rule 7), which RFC 0001 points at.
 
-**Attribute columns at the top level.** RFC 0001 rule 18 prefers a nested
+**Attribute columns at the top level.** RFC 0001 rule 13 prefers a nested
 struct so that top-level columns do not depend on the file, and permits the
 top level when the set is fixed by a declaration rather than discovered. BED
 attributes are the second case: their set is declared before the first batch,
@@ -374,11 +374,11 @@ struct would serve no purpose that the declaration does not already serve.
 
 **`rest` as a list of strings, not a tab-joined string.** oxbow and
 datafusion-bio-formats keep one string. A list is the natural value (RFC 0001
-rule 17): the fields are already delimited and need no second parse. A string
+rule 16): the fields are already delimited and need no second parse. A string
 is what bigBed stores and is cheaper to emit; this is flagged below.
 
 **narrowPeak `-1` kept.** Every tool surveyed keeps it (rtracklayer, ADAM,
-ENCODE's own definitions). RFC 0001 rule 14 settles this: ENCODE's autoSql
+ENCODE's own definitions). RFC 0001 rule 10 settles this: ENCODE's autoSql
 describes `-1` as a convention, not as a type-level "no value". Turning it to
 null is a derived representation.
 
@@ -438,7 +438,7 @@ this RFC follows and departs from:
 - **htsjdk** defines interval_list as 1-based closed with a required `@SQ`
   header and no `.` strand.
 - **ADAM** put every BED field beyond six into a string map. GRanges and Hail
-  attach the reference to the type; RFC 0001's `composeq:contigs` (its rule 24)
+  attach the reference to the type; RFC 0001's `composeq:contigs` (its rule 16)
   is the nearest equivalent here.
 
 ## Migration
@@ -447,8 +447,8 @@ this RFC follows and departs from:
   - rename `thickStart`, `thickEnd`, `itemRgb`, `blockSizes`, `blockStarts` to
     the `snake_case` names, and `reserved`/`chromStarts` from autoSql to
     `item_rgb`/`block_starts`;
-  - emit `Int64` positions and blocks from bigBed (currently `UInt32`), and a
-    dictionary `chrom` from the chromosome tree;
+  - emit `Int64` positions and blocks from bigBed (currently `UInt32`), and
+    offer a dictionary `chrom` in a caller-chosen order;
   - map `.` to null in bigBed `strand` and in non-string attributes, and
     unpack `reserved` into `item_rgb`;
   - emit null for color `0`, and `Int64` for `score`;
@@ -462,7 +462,7 @@ this RFC follows and departs from:
 - **datafusion-bio-formats / polars-bio:**
   - make 0-based half-open the default in polars-bio (RFC 0001's main migration
     item) and label position columns;
-  - `UInt32` positions stay conformant (RFC 0001 rule 7) but cannot hold the
+  - `UInt32` positions stay conformant (RFC 0001 rule 6) but cannot hold the
     null-free BEDPE `-1` conversion or chromosomes over 4 Gb; `Int64` is
     recommended;
   - extend the BED reader past BED6 with the standard columns of rule 14, and parse
@@ -522,7 +522,7 @@ handling. Fixtures (TBD, to be generated):
 - **The declaration requirement is too awkward for BED*n*+*m*.** If the common
   case is "read this BED file with whatever columns it has" and users find
   `rest` useless, producers will scan the first lines and invent types anyway,
-  which is what RFC 0001 rule 18 tried to make explicit.
+  which is what RFC 0001 rule 13 tried to make explicit.
 - **Float scores are common enough** that the integer default errors on a
   large share of real files, and every reader grows a "score as float" option
   that becomes the default.
@@ -531,7 +531,7 @@ handling. Fixtures (TBD, to be generated):
 - **Flat BEDPE is a dead end** once the slicing and join kernels want to treat
   an interval as one value; an extension type arrives and BEDPE has to be
   re-specified around it.
-- **A decoded `-1`** turns out to be what everyone wants, and the base schema
+- **A decoded `-1`** turns out to be what everyone wants, and the schema
   should have mapped the ENCODE sentinels to null after all.
 
 ## Unresolved questions
@@ -542,7 +542,7 @@ handling. Fixtures (TBD, to be generated):
    declaration may say otherwise per column. Is a per-column flag the right
    mechanism, or should `.` be null everywhere for uniformity?
 3. **autoSql integer widths** (rule 19). This draft keeps the declared width;
-   datafusion-bio-formats widens to 64 bits. Does RFC 0001 rule 19's argument
+   datafusion-bio-formats widens to 64 bits. Does RFC 0001 rule 13's argument
    (one width per field) apply when the width is declared in the header?
 4. **BEDPE records with both sides unknown** (rule 10). Kept with both null,
    as drafted, or an error?
@@ -567,6 +567,6 @@ handling. Fixtures (TBD, to be generated):
   schema's BED3 plus a `value` column.
 - **Track and browser lines**, autoSql declarations and UCSC `trackDb`
   metadata: the shape in which a producer exposes them out of band (RFC 0001
-  rule 25), once a later RFC settles how side channels are exposed.
+  rule 16), once a later RFC settles how side channels are exposed.
 - **Relaxed decoding** (RFC 0001 future possibilities), under which a bad
   custom field becomes null with the output marked as relaxed.

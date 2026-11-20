@@ -82,7 +82,7 @@ RFC 2119 / RFC 8174.
    (`chrom, start, end, value`).
 
 3. **Contig lengths** are required by both operations. They come from the
-   input's `composeq:contigs` schema metadata (RFC 0001 rule 24) or from the
+   input's `composeq:contigs` schema metadata (RFC 0001 rule 16) or from the
    caller. A record on a contig not in the list MUST be dropped and the
    number of dropped records SHOULD be reported. If neither source names a
    length, an implementation MUST refuse rather than guess.
@@ -179,7 +179,7 @@ RFC 2119 / RFC 8174.
     value exactly once, after accumulation and after grid aggregation if §B
     follows. It MUST NOT be applied to the deltas of form (c): form (c) always
     encodes the unscaled signal, so a consumer that integrates it reads the
-    unscaled values correctly without any metadata (RFC 0001 rule 23). A
+    unscaled values correctly without any metadata (RFC 0001 rule 16). A
     producer asked to scale either integrates before emitting or reports the
     factor with the other parameters (rule 23) for the consumer to apply.
 
@@ -205,7 +205,7 @@ RFC 2119 / RFC 8174.
       `chrom, start, end`, and the row number identifies the bin; it MAY
       carry that number as a `bin_id` column (`Int64`). The width of a bin
       is `end − start` on its row; a consumer MUST NOT need `bin_size` from
-      anywhere else to read the table (RFC 0001 rule 23).
+      anywhere else to read the table (RFC 0001 rule 16).
     - `fixed`: a caller-supplied interval table, in the caller's row order,
       possibly overlapping and unsorted. Every cell is emitted, in input
       order, with `grid_index` (`Int64`, the 0-based row index of the cell in
@@ -221,7 +221,7 @@ RFC 2119 / RFC 8174.
 16. **Aggregates.** An implementation MUST offer the first five and SHOULD
     offer the summary. Names are fixed, and each aggregate is emitted under
     its own name as the column name, so that which statistic a column holds
-    is in the data (RFC 0001 rule 23):
+    is in the data (RFC 0001 rule 16):
 
     | Name | Definition over members of a cell | Type |
     | --- | --- | --- |
@@ -243,7 +243,9 @@ RFC 2119 / RFC 8174.
     form names it (its rule 13). For a cell `[a, b)` over per-base values,
     let *n* be the number of bases in the cell that have a value. Then
     `bases_covered = n` (UCSC's `validCount`; `Int64`), `sum = Σ value` and
-    `sum_squares = Σ value²` over those bases (`Float64`, 0001 rule 10), and
+    `sum_squares = Σ value²` over those bases (`Float64`: a sum over many
+    `Float32` values loses precision in `Float32`, and a sum is this RFC's
+    computed value, not a source value under 0001 rule 9), and
     `min`/`max` are over those bases (`Float64`, null when `n = 0`; `sum` and
     `sum_squares` are then 0). NaN values propagate into the sums as IEEE
     arithmetic dictates (TBD: whether to exclude them and count them
@@ -314,7 +316,7 @@ RFC 2119 / RFC 8174.
     `reference` and `fixed`, the cell table with one column per requested
     aggregate, named as in rules 16 and 17. The column name is the only
     statement of which aggregate a column holds, and the cell's `start` and
-    `end` are the only statement of its width (RFC 0001 rule 23). Under
+    `end` are the only statement of its width (RFC 0001 rule 16). Under
     `reference`, cells with no member MAY be omitted (sparse) or emitted with
     the empty-cell values of rule 21 (dense); either reads correctly, because
     absence means what rule 21 says, and the choice SHOULD be reported with
@@ -326,13 +328,13 @@ RFC 2119 / RFC 8174.
     form (d) every base is present: `count`-like aggregates hold `0`, and
     `summary.min`, `summary.max` and `mean` slots with no data are null (`mean0`
     and `coverage_frac` are 0 there, by definition)
-    with a declared fill under RFC 0001 rule 16. Out-of-contig bases of a
+    with a declared fill the consumer applies under RFC 0001 rule 12. Out-of-contig bases of a
     window are RFC 0008's concern, not this RFC's.
 
-22. **Types.** Positions follow RFC 0001 rule 7. Weighted accumulation MUST be
+22. **Types.** Positions follow RFC 0001 rule 6. Weighted accumulation MUST be
     in `Float64`; the emitted `value`, `sum` and `overlap_*` MAY be narrowed
-    to `Float32` once, after scaling, and `summary` sums stay `Float64` (RFC
-    0001 rule 10). Unweighted counts (`count`, `coverage`, integer-weight
+    to `Float32` once, after scaling, and `summary` sums stay `Float64`
+    (rule 16). Unweighted counts (`count`, `coverage`, integer-weight
     `span` depth and `delta`) MAY be emitted as integers, in which case the
     type MUST be `Int32` or `Int64`; a producer that uses `Int32` MUST report
     an error on overflow and MUST NOT wrap or saturate. `Int16` is not
@@ -349,11 +351,11 @@ RFC 2119 / RFC 8174.
     operation, not about the stream, and a consumer reads every value
     correctly without them. A producer therefore MUST NOT put them in Arrow
     metadata under a new key, and this RFC defines no `composeq:` key (RFC
-    0001 rule 24). A producer SHOULD make the parameters available through a
-    side channel next to the stream (RFC 0001 rule 25), as quadrat's manifest
+    0001 rule 16). A producer SHOULD make the parameters available through a
+    side channel next to the stream (RFC 0001 rule 16), as quadrat's manifest
     already does, so that two outputs can be compared or merged knowingly.
     The output carries `composeq:schema`, `composeq:contigs` and
-    `composeq:base` as RFC 0001 rule 24 provides: `signal/0.1` for form (a),
+    `composeq:base` as RFC 0001 rule 16 provides: `signal/0.1` for form (a),
     `signal-summary/0.1` or `signal-summary-dense/0.1` for §B output under
     RFC 0004's names, and `rasterization-points/0.1` and
     `rasterization-deltas/0.1` for forms (b) and (c), which this RFC defines.
