@@ -325,8 +325,8 @@ does the equivalent in R. Keeping strings (datafusion-bio-formats, pyranges,
 duckhts) pushes the parse to every consumer.
 
 **`block_starts` relative to `start`.** The file stores offsets; making them
-absolute would need `start` (a second field), which crosses RFC 0001, Scope's line, and
-would make the column a position column that changes with the convention.
+absolute would make the column a position column that changes with the
+convention (RFC 0001 rule 4 says an offset is never labeled).
 rtracklayer also keeps blocks relative.
 
 **No `block_count` column.** It is the length of `block_sizes`. RFC 0002 left
@@ -373,8 +373,8 @@ and no file can introduce a colliding name. Nesting `signal_value` under a
 struct would serve no purpose that the declaration does not already serve.
 
 **`rest` as a list of strings, not a tab-joined string.** oxbow and
-datafusion-bio-formats keep one string. A list is the natural value (RFC 0001
-rule 16): the fields are already delimited and need no second parse. A string
+datafusion-bio-formats keep one string. A list is the natural value (RFC 0001,
+Scope): the fields are already delimited and need no second parse. A string
 is what bigBed stores and is cheaper to emit; this is flagged below.
 
 **narrowPeak `-1` kept.** Every tool surveyed keeps it (rtracklayer, ADAM,
@@ -456,7 +456,7 @@ this RFC follows and departs from:
   - report errors instead of null for custom numeric values that fail to parse;
   - add the named attribute sets and a BEDPE reader. Its `strand`
     `Dictionary<UInt8, Utf8>` is already a conformant physical type (RFC 0001
-    rule 9) and can stay.
+    rule 7) and can stay.
 
   These are breaking changes and need a matching version bump.
 - **datafusion-bio-formats / polars-bio:**

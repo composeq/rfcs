@@ -21,6 +21,7 @@ We define the conventions shared by CompoSeq schema RFCs. They are:
 - a canonical coordinate convention, and a method to declare an alternative
   convention;
 - how consumers should interpret Arrow streams: batch size as an upper bound,
+  lookup by name,
   list child names, and nullable flags;
 - the semantics of null in nullable columns, what a producer does with a value
   it cannot represent, and fill-in values to use in numeric arrays meant for
@@ -110,9 +111,9 @@ parent.
    `composeq:base` label is canonical.
 
 4. **1-based output.** A producer MAY emit **1-based closed** positions when a
-   caller asks (`start` the 1-based index of the first base, `end` of the last,
-   so an empty interval has `start == end + 1`), so that a data source can
-   answer a query in the convention the query was written in. Positions in a
+   caller asks, so that a data source can answer a query in the convention the
+   query was written in: `start` is the 1-based index of the first base, `end`
+   of the last, and an empty interval has `start == end + 1`. Positions in a
    stream are all canonical or all 1-based. The producer MUST then set the field
    metadata key `composeq:base` to `"1"` on every column that holds a start or a
    single position, under any prefix or suffix (`start`, `pos`, `mate_start`,
@@ -180,7 +181,7 @@ parent.
     null slot (in place when it owns the buffer, otherwise into a copy) and then
     drop the validity bitmap. A producer MAY suggest the fill in the field
     metadata key `composeq:fill` (a decimal number, `NaN`, `Inf` or `-Inf`,
-    representable in the field's type).
+    representable in the column's numeric type).
 
 ### Variable columns
 
@@ -194,9 +195,9 @@ parent.
     arrives at the declaration is its own concern. Each schema RFC says which
     types such a column may have, and the shape of a column that gathers the
     undeclared remainder if one is offered. Variable columns of an open-ended
-    set SHOULD be nested in one struct (`tags`, `info`, `attributes`) so that
-    the top-level columns are the same for every stream of the schema; a set the
-    format itself fixes (BED's standard columns) is flat.
+    set SHOULD be nested in one struct (`tags`, `info`, `attributes`) so that a
+    source's own keys never collide with the schema's columns; a set the format
+    itself fixes (BED's standard columns) is flat.
 
 ### Names
 
@@ -209,12 +210,12 @@ parent.
 
 15. **Streams.** A requested batch size is an upper bound, not a promise: a
     producer MAY end a batch early, and consumers MUST NOT assume every batch
-    before the last is full. Consumers MUST look columns up by name, not
-    position; a producer MAY emit a subset of a schema's columns and MAY add
-    columns under names the schema does not define. Consumers MUST NOT depend on
-    the name of a list's child field. Producers SHOULD set each field's `nullable` flag to match the
-    schema RFC's table, and consumers MUST NOT reject a schema only because a
-    non-nullable column is flagged nullable.
+    before the last is full. A stream MAY be a projection of a schema's columns
+    and MAY carry extra columns under names the schema does not define, so
+    consumers MUST look columns up by name, not position. Consumers MUST NOT
+    depend on the name of a list's child field. Producers SHOULD set each
+    field's `nullable` flag to match the schema RFC's table, and consumers MUST
+    NOT reject a schema only because a non-nullable column is flagged nullable.
 
 16. **Metadata.** Arrow metadata is unreliable: it is dropped by Polars and
     DuckDB on import and by DataFusion on Parquet read. Therefore Arrow metadata
@@ -235,7 +236,7 @@ parent.
     A producer SHOULD set `composeq:schema`, and SHOULD set `composeq:contigs`
     when it knows its source's reference sequences.
 
-    Facts about a source that the stream does not need (a SAM or VCF header, GFF
+    Other facts about a source (a SAM or VCF header, GFF
     directives, field definitions, a sample sheet, a kernel's parameters) MUST
     NOT be put in the stream's metadata; a producer SHOULD expose them through a
     side channel next to it, in a shape the schema RFC MAY specify.
@@ -257,7 +258,8 @@ what users of those formats read. Rule 4 keeps it available as a labeled output.
 labeled every position column with its index base (`"0"` or `"1"`) and required
 consumers that combine inputs to check the labels. Both were more than the
 mission needs. Since an unlabeled column is canonical, a `"0"` label carries no
-information; only 1-based output needs a mark, and only on `start`, because
+information; only 1-based output needs a mark, and only on `start` and `pos`,
+because
 `end` is the same number either way. And no consumer can be required to check a
 label that Polars and DuckDB drop on import (tested 2026-11-17 with pyarrow
 26.0.1, Polars 2.1.0, DuckDB 2.0.0, DataFusion 55.0.0: only pyarrow and
@@ -378,7 +380,7 @@ themselves:
   - emit `Int64` positions (currently `Int32` for alignments and GFF, `UInt32`
     for bigWig and bigBed);
   - keep `?` distinct from null in GFF strand;
-  - report errors instead of emitting null for INFO values, SAM tags and GFF
+  - fail instead of emitting null for INFO values, SAM tags and GFF
     attributes it cannot parse.
 
   These are breaking changes and need a matching version bump.
@@ -403,7 +405,7 @@ Each schema RFC's conformance suite includes these checks for its columns:
 - canonical output carries no `composeq:base`; 1-based output carries `"1"` on
   every start and single-position column, and its `end` values equal the
   canonical ones;
-- a position past 2³¹ − 1 is represented exactly or reported as an error, never
+- a position past 2³¹ − 1 is represented exactly or fails with an error, never
   wrapped;
 - placeholders listed by the schema RFC become null, an empty list, or a kept
   value as the RFC says, and an unparseable or mistyped value is an error;
@@ -433,8 +435,9 @@ Each schema RFC's conformance suite includes these checks for its columns:
 2. **A contigs digest.** `composeq:contigs` could carry a GA4GH seqcol digest of
    the collection. Should it be the top-level digest, or one that ignores names
    and order (seqcol's `sorted_name_length_pairs`)? The first identifies a
-   file's reference exactly; the second identifies a coordinate system. Until
-   it is settled a schema RFC MAY add a `digest` key, which consumers ignore.
+   file's reference exactly; the second identifies a coordinate system. Where
+   it goes is part of the question: the value is an array, so a digest needs a
+   key of its own or a change of shape. None is defined until this is settled.
 3. **Catch-all column names.** Each schema names the field that gathers its
    undeclared remainder (rule 13) for itself: `rest` (0003), `info_undeclared`
    (0005), `tags_other` (0006), `attribute_pairs` (0007). Each name says what

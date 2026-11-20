@@ -161,7 +161,7 @@ A variant call record has three parts, and attributes of each:
    differs in applying the SVLEN clause to pre-4.5 files too (TBD). The rule
    is this RFC's reading of VCF 4.5 §1.6.1 and is flagged for Review.
    Breakend records (`ALT` containing `[` or `]`) use
-   `start + len(REF)`. Both columns carry `composeq:base` (0001/4). A
+   `start + len(REF)`. A
    producer that emits 1-based closed output (0001/4) emits `start = POS` and
    the same `end`. POS 0 (a telomere, a variant before the first base) gives
    `start = −1` and `end = start + len(REF)`. A producer MUST represent it:
@@ -337,10 +337,9 @@ key of its own.
 
 23. **Contigs.** `##contig` lines map to `composeq:contigs` (0001/16): a JSON
     array of `{name, length}` in header order, with `length` null when the
-    line has none. A producer that knows the sequences the file was called
-    against (from `##contig` `md5` attributes, a `##reference` line it can
-    resolve, or the caller) MAY add `digest`, the GA4GH seqcol digest of the
-    collection (0001/16); there is no separate assembly key. Other `##contig`
+    line has none. A digest of the collection is 0001's unresolved question 2
+    and is not carried until that is settled; there is no separate assembly
+    key. Other `##contig`
     attributes (`md5`, `assembly`, `species`) are not put in the stream; they
     are part of the header exposed by rule 24.
 

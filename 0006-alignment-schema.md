@@ -313,8 +313,9 @@ ones; the SAM header is out of band.
 
 18. **Reference sequences.** Producers SHOULD set `composeq:contigs` from the
     `@SQ` lines, in header order, with `name` from `SN` and `length` from `LN`
-    (RFC 0001 rule 16). A producer MAY add `digest`, the GA4GH seqcol digest
-    of the collection, when it can compute it. The other `@SQ` attributes
+    (RFC 0001 rule 16). A digest of the collection is RFC 0001's unresolved
+    question 2 and is not carried until that is settled. The other `@SQ`
+    attributes
     (`M5`, `UR`, `AS`, `SP` and the rest) are facts about the source and are
     out of band (rule 19); they MUST NOT be added to the `composeq:contigs`
     objects.
