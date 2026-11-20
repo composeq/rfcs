@@ -221,9 +221,8 @@ identity part empty, which is what most BED-like annotations are once given a
 ### Metadata
 
 15. Metadata follows RFC 0001 rule 16. A producer SHOULD set
-    `composeq:schema` to `feature-annotation/0.1` (name TBD) and SHOULD set
-    `composeq:contigs` from `##sequence-region` (rule 20). Every position
-    column carries `composeq:base` (rule 3). This RFC defines no other
+    `composeq:schema` to `feature-annotation/0.1` (name TBD); `start` carries
+    `composeq:base` on 1-based output (rule 3). This RFC defines no other
     metadata key.
 
     In particular there is no key naming the source format. Rule 19 makes
@@ -287,11 +286,8 @@ identity part empty, which is what most BED-like annotations are once given a
 20. **Directives.**
     - `##gff-version` MUST be accepted as the first line of a GFF3 file. A
       value other than `3` (TBD: `3.x`) MUST be reported as an error.
-    - `##sequence-region seqid start end`: the producer SHOULD record the
-      declared sequences in `composeq:contigs` (RFC 0001 rule 16) as `{name,
-      length}` in declared order, where `length` is `end` when `start` is 1
-      (a start other than 1 is TBD).
-    - Every other `##` directive (including `##gff-version`), and Ensembl's
+    - Every `##` directive (including `##gff-version` and
+      `##sequence-region`), and Ensembl's
       `#!` header lines, are facts about the source, not the stream (RFC 0001
       rule 16). They MUST NOT be put in Arrow metadata; a producer SHOULD
       expose them through a side channel, as the lines in file order. `###`
@@ -391,13 +387,11 @@ lines as parse failures (oxbow, datafusion-bio-formats) or raise (Exon).
 Because rule 14 forbids silent skipping, a producer that does not stop would
 have to raise on every GFF3 with embedded sequence.
 
-**`##sequence-region` in metadata, other directives out of band.**
-`##sequence-region` is the GFF3 equivalent of SAM `@SQ` and VCF `##contig`,
-so it feeds `composeq:contigs` where RFC 0001 rule 16 puts those. The rest
-(`##gff-version`, `##species`, `#!genome-build`, …) are few, free-form and
-needed by no consumer to read a value, so RFC 0001 rule 16 keeps them out of
-the stream; a dedicated `composeq:` key would pass RFC 0001 rule 16's absence test,
-but would be one more key for no reader. rtracklayer's
+**Directives out of band.** `##sequence-region` is the GFF3 equivalent of SAM
+`@SQ` and VCF `##contig`, and goes where those go. The directives are few,
+free-form and needed by no consumer to read a value, so RFC 0001 rule 16 keeps
+them out of the stream; a dedicated `composeq:` key would pass RFC 0001 rule
+16's absence test, but would be one more key for no reader. rtracklayer's
 `readGFFPragmas` and gffutils' `directives` table are the precedents for
 exposing them through a side channel.
 
@@ -475,10 +469,9 @@ unparseable lines (oxbow, datafusion-bio-formats).
   column and move the current struct (with its scan) to the `attributes`
   projection, every field `List<Utf8>`, keys in declaration order rather than
   alphabetical; report errors instead of null for attribute parse failures and
-  instead of skipping unparseable lines; stop at `##FASTA`; set
-  `composeq:contigs` from `##sequence-region` and expose the other
-  directives and the attribute declaration out of band, as `chrom_names`
-  and `chrom_sizes` already are. These are breaking changes and need a
+  instead of skipping unparseable lines; stop at `##FASTA`; expose the
+  directives and the attribute declaration out of band, as `chrom_names` and
+  `chrom_sizes` already are. These are breaking changes and need a
   matching version bump.
 - **datafusion-bio-formats / polars-bio:**
   - default to 0-based half-open and replace
@@ -530,11 +523,9 @@ rows, not parsing beyond what the Specification states. Fixtures:
   `3` is an error.
 - **`##FASTA`:** only the rows before it are emitted; a bare `>` line has the
   same effect.
-- **Directives:** two `##sequence-region` lines give `composeq:contigs` in
-  order and, when emitted, a `chrom` dictionary in that order;
-  `##gff-version 3`, `##species` and `#!genome-build` produce no rows and no
-  metadata key other than `composeq:contigs`; `###` and `#` comments
-  produce nothing. What the side channel carries is not tested here.
+- **Directives:** `##sequence-region`, `##gff-version 3`, `##species` and
+  `#!genome-build` produce no rows and no metadata key; `###` and `#`
+  comments produce nothing. What the side channel carries is not tested here.
 - **GTF quoting and derivation:** `level 2;` gives the string `"2"`;
   `gene_name "A B";` gives `A B`; a trailing `;` is ignored; `gene`,
   `transcript` and `exon` rows give the `id`/`parent_ids` of rule 19.
@@ -570,10 +561,9 @@ rows, not parsing beyond what the Specification states. Fixtures:
 1. **A `part` column.** Should rows of a discontinuous feature carry an
    ordinal (file order, or NCBI's `part=X/Y` when present)? File order is not
    guaranteed (question 3).
-2. **Directives and `composeq:contigs`.** What `length` a
-   `##sequence-region` whose start is not 1 contributes; whether a
-   `##sequence-region` after the first batch, which cannot reach schema
-   metadata, is ignored or an error.
+2. **`##sequence-region`.** What length a line whose start is not 1 declares,
+   and whether a line after the first batch is ignored or an error, is the
+   side channel's to say.
 3. **Row order.** Should producers guarantee file order (RFC 0002 unresolved
    question 1)?
 4. **Lenient parsing.** These are things real files do that neither format

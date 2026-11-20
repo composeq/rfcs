@@ -311,14 +311,9 @@ ones; the SAM header is out of band.
 17. **Schema identity.** Producers SHOULD set `composeq:schema` to
     `alignment/0.1` (RFC 0001 rule 16).
 
-18. **Reference sequences.** Producers SHOULD set `composeq:contigs` from the
-    `@SQ` lines, in header order, with `name` from `SN` and `length` from `LN`
-    (RFC 0001 rule 16). A digest of the collection is RFC 0001's unresolved
-    question 2 and is not carried until that is settled. The other `@SQ`
-    attributes
-    (`M5`, `UR`, `AS`, `SP` and the rest) are facts about the source and are
-    out of band (rule 19); they MUST NOT be added to the `composeq:contigs`
-    objects.
+18. **Reference sequences.** The `@SQ` lines (`SN`, `LN`, `M5`, `UR`, `AS`,
+    `SP` and the rest) are facts about the source and are out of band (rule
+    19). No metadata key carries them.
 
 19. **Header.** The SAM header is out of band (RFC 0001 rule 16): it is not put
     in the stream's metadata. A producer SHOULD expose, through a side channel
@@ -593,8 +588,7 @@ this RFC leans on:
     mode;
   - report an error instead of null for a tag that fails to parse or does not
     match its declaration; add `tags_other`; decode `H` to `Binary`;
-  - attach schema metadata (`composeq:schema`, `composeq:contigs`), which it
-    does not do today, and expose the header text, the parsed header records
+  - attach schema metadata (`composeq:schema`), which it does not do today, and expose the header text, the parsed header records
     and the tag declaration through a side channel, as it already exposes
     `chrom_names` and `chrom_sizes`.
 
@@ -616,11 +610,10 @@ this RFC leans on:
     and visible;
   - CRAM: state out of band whether computed `MD`/`NM` were added (rule 22);
   - replace `bio.coordinate_system_zero_based` with `composeq:base`, and
-    `bio.bam.*` with `composeq:contigs` for `@SQ` and a side channel for the
-    rest of the header, or emit both during a transition (RFC 0001 unresolved
-    question 2 may change the prefix). The writer that rebuilds a header from
-    schema metadata needs to take `@HD`, `@RG` and `@PG` from the side channel
-    instead.
+    `bio.bam.*` with a side channel for the header, or emit both during a
+    transition (RFC 0001 unresolved question 1 may change the prefix). The
+    writer that rebuilds a header from schema metadata needs to take it from
+    the side channel instead.
 - **duckhts** (not a member project; noted because it is the closest SQL
   producer, TBD whether it is in scope): conformance would mean null for the
   literal placeholders, `=` resolved, 0-based positions, the type character in
@@ -677,8 +670,8 @@ the RFC 0001 checks for position columns, they cover:
 - a record with no tags: `tags` children all null, `tags_other` an empty map;
 - a uBAM file, concatenable with an RFC 0002 FASTQ table after projection; a
   header with no `@SQ`;
-- header fixtures: `@SQ` → `composeq:contigs` in order, without `M5` or `UR`
-  in the objects; `@RG`, `@PG` and `@CO` absent from the stream's metadata
+- header fixtures: `@SQ`, `@RG`, `@PG` and `@CO` absent from the stream's
+  metadata
   (the side channel of rule 19 is not an Arrow IPC fixture and is checked by
   the producer's own tests);
 - error cases: QUAL length differs from SEQ; a QUAL character outside `!`–`~`;
@@ -738,13 +731,13 @@ the RFC 0001 checks for position columns, they cover:
 - **Writing.** The inverse mapping: how a table in this schema becomes SAM,
   BAM or CRAM, including when `name` is null, how `=` is reintroduced, how
   integer widths are chosen on output (from the out-of-band declaration, or
-  the narrowest that fits), and how a header is rebuilt from
-  `composeq:contigs` and the out-of-band header records. datafusion-bio-formats'
+  the narrowest that fits), and how a header is rebuilt from the out-of-band
+  header records. datafusion-bio-formats'
   serializer and duckdb-miint's `COPY … (FORMAT BAM)` are the precedents.
-- **Reference identity.** Computing the `digest` of `composeq:contigs` from
-  the `@SQ` `M5` attributes, so that two files aligned to the same reference
-  get the same digest without the reference at hand; which digest it is waits
-  on RFC 0001 unresolved question 3.
+- **Reference identity.** A digest of the reference computed from the `@SQ`
+  `M5` attributes, so that two files aligned to the same reference get the
+  same digest without the reference at hand; which digest, and where it goes,
+  is open.
 - **Other alignment formats.** PAF and GAF (graph alignments) share most of
   this schema's fields but have no tags registry and no quality. Whether they
   map onto this schema or get their own is for a later RFC.

@@ -82,8 +82,8 @@ RFC 2119 / RFC 8174.
    (`chrom, start, end, value`).
 
 3. **Contig lengths** are required by both operations. They come from the
-   input's `composeq:contigs` schema metadata (RFC 0001 rule 16) or from the
-   caller. A record on a contig not in the list MUST be dropped and the
+   caller, or from a side channel of the input (RFC 0001 rule 16); the stream
+   does not carry them. A record on a contig not in the list MUST be dropped and the
    number of dropped records SHOULD be reported. If neither source names a
    length, an implementation MUST refuse rather than guess.
 
@@ -354,8 +354,8 @@ RFC 2119 / RFC 8174.
     0001 rule 16). A producer SHOULD make the parameters available through a
     side channel next to the stream (RFC 0001 rule 16), as quadrat's manifest
     already does, so that two outputs can be compared or merged knowingly.
-    The output carries `composeq:schema`, `composeq:contigs` and
-    `composeq:base` as RFC 0001 rule 16 provides: `signal/0.1` for form (a),
+    The output carries `composeq:schema` and `composeq:base` as RFC 0001
+    rule 16 provides: `signal/0.1` for form (a),
     `signal-summary/0.1` or `signal-summary-dense/0.1` for §B output under
     RFC 0004's names, and `rasterization-points/0.1` and
     `rasterization-deltas/0.1` for forms (b) and (c), which this RFC defines.

@@ -145,8 +145,7 @@ metadata follows rule 16.
 
 8. **Physical types.** `start` and `end` SHOULD be `Int64` (0001 rule 6). A
    producer MAY emit `chrom` as a dictionary, in an order the caller chooses
-   (0001 rule 7); a bigWig producer SHOULD set `composeq:contigs` from the
-   chromosome tree (0001 rule 16). Producers SHOULD flag all four columns non-nullable.
+   (0001 rule 7). Producers SHOULD flag all four columns non-nullable.
    Consumers MUST NOT reject a stream only because a column is flagged nullable.
 
 ### Dense window form
@@ -191,8 +190,7 @@ metadata follows rule 16.
     leaves the data readable), and like `composeq:fill` it is advice
     the consumer applies when it writes the fills. A consumer tells the two
     kinds of null apart from the window's `start` and `end` and the contig
-    length (TBD: that length comes from `composeq:contigs`, a hint; see
-    Unresolved questions). The two fills MAY be equal. A producer MAY instead refuse out-of-bounds
+    length, which the stream does not carry (see Unresolved questions). The two fills MAY be equal. A producer MAY instead refuse out-of-bounds
     windows with an error; it MUST NOT clip the window silently, because the
     length would then disagree with `end − start`.
 
@@ -309,8 +307,7 @@ metadata follows rule 16.
 19. Producers SHOULD set `composeq:schema` (0001 rule 16) to the value in the
     Scope table; the four names distinguish the forms, and there is no
     separate key for the form. The only metadata key this RFC defines is
-    `composeq:fill_oob` (rule 11), defined here on the terms of 0001 rule 16. `composeq:base`, `composeq:fill` and `composeq:contigs` are used as
-    RFC 0001 defines them. Everything else a consumer needs is in the data
+    `composeq:fill_oob` (rule 11), defined here on the terms of 0001 rule 16. `composeq:base` and `composeq:fill` are used as RFC 0001 defines them. Everything else a consumer needs is in the data
     (0001 rule 16): the slice extents in `start`, `end` and *L* (rule 16),
     the statistic in the column name or struct (rule 13), track names in the
     `track` column or struct field names (rule 18). Track descriptions,
@@ -387,7 +384,7 @@ bites:
 **Out of bounds recovered from coordinates, not a mask.** pybbi and pybigtools
 keep `missing` and `oob` as separate parameters. A second validity bitmap would
 need a non-standard layout; a boolean mask column would double the metadata
-per window. Because the window coordinates and `composeq:contigs` determine
+per window. Because the window coordinates and the contig length determine
 which elements are out of bounds exactly, a separate fill value in the buffer
 is enough, and a consumer that needs a mask computes it from three integers per
 row.
@@ -486,8 +483,8 @@ the two means and the merge identity named here but defined in RFC 0009.
   - bigWig base records: emit `Int64` for `start`/`end` instead of `UInt32`
     (recommended by RFC 0001 rule 6); emit `chrom` as a dictionary over the
     chromosome tree, as the zoom scanner already does; flag `chrom`, `start`,
-    `end`, `value` non-nullable; set `composeq:contigs` and
-    `composeq:schema`.
+    `end`, `value` non-nullable; set `composeq:schema` and expose the
+    chromosome tree out of band.
   - Zoom records: `bases_covered` already matches; change it from `UInt64` to
     `Int64`; flag all columns except `min`/`max` non-nullable; expose the
     reduction level out of band rather than in metadata; make `start`/`end`
@@ -594,14 +591,14 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
    definitions to RFC 0009. Should this RFC list the names RFC 0009 defines,
    so a reader of a summary table has them without the cross-reference?
 
-7. **Out of bounds depends on a hint.** Rule 11 lets a consumer tell an
-   out-of-bounds null from a no-data null only by comparing the window to the
-   contig length, which comes from `composeq:contigs`, a metadata hint (0001
-   rule 16) that Polars and DuckDB drop. By the same rule a fact needed to
-   read values belongs in the data. Options: carry the contig length, or the
-   number of out-of-bounds elements at each end, as a column of the dense
-   forms; or accept that the two kinds of null merge once the hint is lost
-   and say so. Deferred.
+7. **Out of bounds depends on the contig length.** Rule 11 lets a consumer
+   tell an out-of-bounds null from a no-data null only by comparing the window
+   to the contig length, which the stream does not carry (0001 rule 16 keeps
+   source facts out of band). A fact needed to read values belongs in the
+   data. Options: carry the contig length, or the number of out-of-bounds
+   elements at each end, as a column of the dense forms; or accept that the
+   two kinds of null merge for a consumer without the length and say so.
+   Deferred.
 ## Future possibilities
 
 - **Tensor annotations.** A multi-track dense or dense summary column may be

@@ -29,8 +29,8 @@ element per sample) and sample-major (`samples`, one struct per sample);
 producers must offer the field-major form. GT is decoded into allele indices
 with per-allele phase, the only lossless encoding of VCF 4.4+ genotypes.
 Sample names travel in the data, as a `sample_id` child of either form. The
-stream carries only `composeq:schema` and `composeq:contigs` from the header;
-the header itself and the field definitions are exposed out of band. The
+stream carries only `composeq:schema`; the header, `##contig` lines included,
+and the field definitions are exposed out of band. The
 contract is the Arrow stream; storage is out of scope.
 
 ## Motivation
@@ -335,13 +335,9 @@ by RFC 0001 (0001/16). Everything else in the header is a fact about the
 source and is exposed out of band (0001/16). This RFC defines no `composeq:`
 key of its own.
 
-23. **Contigs.** `##contig` lines map to `composeq:contigs` (0001/16): a JSON
-    array of `{name, length}` in header order, with `length` null when the
-    line has none. A digest of the collection is 0001's unresolved question 2
-    and is not carried until that is settled; there is no separate assembly
-    key. Other `##contig`
-    attributes (`md5`, `assembly`, `species`) are not put in the stream; they
-    are part of the header exposed by rule 24.
+23. **Contigs.** `##contig` lines, with their `length`, `md5`, `assembly` and
+    other attributes, are part of the header exposed by rule 24 (0001/16). No
+    metadata key carries them.
 
 24. **Header out of band.** A producer SHOULD expose, through a side channel
     next to the stream (0001/16) and not in Arrow metadata:
@@ -511,8 +507,7 @@ metadata keys, which lets its output be written back to VCF. 0001/16 moves
 those facts to a side channel: no column needs them to be read, the typed
 `info` and `genotypes` children already encode Number and Type, and metadata
 that is dropped on import cannot be relied on for write-back anyway. The
-stream keeps `composeq:contigs`, which a consumer uses to seed dictionaries
-and to check coordinate systems, and `composeq:schema`.
+stream keeps only `composeq:schema`.
 
 **GT as allele list plus per-allele phase.** The candidates were a string
 (datafusion-bio-formats, Exon, duckhts, vcf2parquet), Hail's packed `int32`,
@@ -601,8 +596,8 @@ what this RFC takes from each:
   - make the field-major list form (`genotypes`) the default when samples are
     requested, and keep `genotype_by` as the projection in rule 22;
   - add the `sample_id` child to both list forms (rule 21); set
-    `composeq:contigs` and `composeq:schema`; expose the header through a
-    side channel as `chrom_names` and `chrom_sizes` already are (rule 24);
+    `composeq:schema`; expose the header through a side channel as
+    `chrom_names` and `chrom_sizes` already are (rule 24);
   - replace `FixedSizeList` with `List`; emit `false` for absent Flags;
   - emit `start = −1` for POS 0 instead of null (rule 5);
   - report errors for unparseable INFO values and GT alleles instead of
@@ -623,10 +618,9 @@ what this RFC takes from each:
   - GT becomes the rule 19 struct; the `vcf_an`/`vcf_ac`/`vcf_af` UDFs read
     `allele` instead of parsing text; the dosage mode becomes a derived form;
   - the `bio.vcf.*` metadata is retired from the stream: sample names move
-    into `sample_id` (rule 21), the contig list into `composeq:contigs`, and
-    the header lines and field definitions into a side channel (rule 24); the
-    keys may still be emitted during a transition (RFC 0001 unresolved
-    question 2);
+    into `sample_id` (rule 21), and the contig list, header lines and field
+    definitions into a side channel (rule 24); the keys may still be emitted
+    during a transition (RFC 0001 unresolved question 1);
   - the `_long` view is unchanged in purpose and becomes the long-table RFC's
     reference implementation.
 - **vcf2parquet** (not a member project) produces the split-per-ALT form and
@@ -670,8 +664,8 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   `sample_id` restricted to that subset, in header order; `sample_id`
   survives a FORMAT-key projection; a table with all metadata stripped still
   names every sample;
-- metadata: `composeq:contigs` matches the `##contig` lines; no
-  `composeq:` key other than those RFC 0001 defines is present on the schema
+- metadata: no `composeq:` key other than `composeq:schema` is present on the
+  schema
   or on any field; no `info` child carries field metadata;
 - round trip: field-major → sample-major → field-major is the identity,
   `sample_id` included;
@@ -717,10 +711,6 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
    that most prior art (Glow, Exon, BigQuery, duckhts) is sample-major.
 3. **`filter`:** empty list for PASS, or Glow's `["PASS"]`.
 4. **Allele index out of range** (rule 19): error, or kept.
-5. **Contigs digest from a VCF.** When should a producer set `digest` in
-   `composeq:contigs` (rule 23)? `##contig` `md5` attributes are optional and
-   a seqcol digest needs the sequence digests of every contig; a header that
-   lacks them can only be matched to a known collection by name and length.
 
 ## Future possibilities
 
@@ -732,9 +722,8 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   datafusion-bio-formats' `_long` view, duckhts `tidy_format`, ADAM and
   HealthOmics produce. A standard projection of the sample-major form.
 - **Variant identifiers.** A VRS allele digest column computed from `chrom`,
-  `start`, `ref` and each ALT, with the reference identified through the
-  `digest` in `composeq:contigs` (rule 23). The column must name its VRS
-  version,
+  `start`, `ref` and each ALT, with the reference identified out of band
+  (rule 24). The column must name its VRS version,
   because 2.1 changed the normalization of some insertions and therefore
   their digests.
 - **Normalization.** Left-alignment and trimming (Glow's

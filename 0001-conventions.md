@@ -145,7 +145,7 @@ parent.
    types of rule 7. `?` means the record lives on a strand but which one is not
    known. Null means strand does not apply to the record, or was not recorded
    (`.` in BED and GFF, `*` in GRanges); a source with no strand information
-   gives a whole column of nulls.
+   may give a whole column of nulls.
    Producers MUST NOT turn a `?` into a null.
 
 9. **Floating-point values** keep the precision of the source where it has one
@@ -159,8 +159,8 @@ parent.
     denote a censored value.
 
     - For a scalar field, a source format's "no value" placeholder MUST
-      translate to null when it lies outside the field's domain (`.` in a
-      number, `*` in a name, MAPQ 255 in a 0–254 quality).
+      translate to null when it lies outside the field's domain as defined by
+      the source format (`.` in a number, `*` in a name, MAPQ 255 in a 0–254 quality).
     - For a field that represents a collection of values (VCF ID and ALT, a GFF3
       `Parent` list, GFF column 9), a source format's "no value" placeholder
       SHOULD translate to an empty list, not a null, unless a schema RFC specifies
@@ -231,10 +231,8 @@ parent.
     | `composeq:base`    | start and single-position fields | `"1"` for 1-based output (rule 4)                             | Canonical (rule 3)   |
     | `composeq:fill`    | numeric fields, or the list field of a list of numbers | the fill to write into null slots at tensor hand-off (rule 12) | The consumer chooses |
     | `composeq:schema`  | the schema           | the schema's name and version, e.g. `sequence/0.1`            | Unknown schema       |
-    | `composeq:contigs` | the schema           | JSON array of `{name, length}` in the source's declared order; `length` null when unknown; consumers ignore other keys | Contigs unknown      |
 
-    A producer SHOULD set `composeq:schema`, and SHOULD set `composeq:contigs`
-    when it knows its source's reference sequences.
+    A producer SHOULD set `composeq:schema`.
 
     Other facts about a source (a SAM or VCF header, GFF
     directives, field definitions, a sample sheet, a kernel's parameters) MUST
@@ -438,13 +436,7 @@ Each schema RFC's conformance suite includes these checks for its columns:
 1. **Key namespace.** Should keys be `composeq:`-prefixed (rule 16), or should
    CompoSeq share datafusion-bio-formats' `bio.` namespace, which already
    carries contigs and header metadata?
-2. **A contigs digest.** `composeq:contigs` could carry a GA4GH seqcol digest of
-   the collection. Should it be the top-level digest, or one that ignores names
-   and order (seqcol's `sorted_name_length_pairs`)? The first identifies a
-   file's reference exactly; the second identifies a coordinate system. Where
-   it goes is part of the question: the value is an array, so a digest needs a
-   key of its own or a change of shape. None is defined until this is settled.
-3. **Catch-all column names.** Each schema names the field that gathers its
+2. **Catch-all column names.** Each schema names the field that gathers its
    undeclared remainder (rule 13) for itself: `rest` (0003), `info_undeclared`
    (0005), `tags_other` (0006), `attribute_pairs` (0007). Each name says what
    that column holds, and a uniform suffix would say less; whether to

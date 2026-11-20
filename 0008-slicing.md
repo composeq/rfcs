@@ -100,10 +100,8 @@ Future possibilities).
      `name` is the contig name a query's `chrom` refers to and `sequence`'s
      length is the contig length; or
    - a **signal source**: a table or file in RFC 0004's signal schema, with
-     one or more tracks, and a contig list with lengths (`composeq:contigs`,
-     RFC 0001 rule 16; a side channel such as `chrom_sizes`, RFC 0001 rule 16; or
-     the
-     file's own header).
+     one or more tracks, and a contig list with lengths (a side channel such
+     as `chrom_sizes`, RFC 0001 rule 16, or the file's own header).
 
    A `chrom` that names no contig of the source is an error under every
    out-of-bounds policy.
@@ -194,8 +192,7 @@ Future possibilities).
     MAY be equal. For an integer `T` there is no NaN, so both fills are
     integers; which is the producer's suggestion and the consumer's choice. A consumer that needs to know which null is
     padding and which is no data has what it needs in the row: the echoed
-    `start` and `end` and the contig length in `composeq:contigs` bound the
-    padding exactly, so no mask or pad-width column is defined. The same
+    `start` and `end` and the contig length bound the padding exactly, so no mask or pad-width column is defined. The same
     holds for a row's position in the query table, which the echo and query
     order already give.
 
@@ -218,8 +215,8 @@ Future possibilities).
 
 ### Metadata
 
-14. The output schema SHOULD set `composeq:schema` to `slice/0.1` and SHOULD
-    carry the source's `composeq:contigs` (both RFC 0001 rule 16). This RFC
+14. The output schema SHOULD set `composeq:schema` to `slice/0.1` (RFC 0001
+    rule 16). This RFC
     defines no metadata key of its own. The out-of-bounds policy in force is
     a parameter of the operation and is reported out of band (RFC 0001 rule
     16); its effect is already in the data: under `pad` every window has its
@@ -397,8 +394,8 @@ Checked against source code and specifications on 2026-11-17.
   differences listed under Prior art are the migration notes if they adopt it.
 - **Existing data.** None; this RFC defines an operation, not a stored
   schema. Windows materialized to Parquet by the slice operation carry their
-  echoed coordinates and, when set, `composeq:contigs`, so padding remains
-  recoverable even though the policy itself is not stored in the file.
+  echoed coordinates, so padding remains recoverable with the contig lengths
+  even though the policy itself is not stored in the file.
 
 ## Conformance
 
@@ -457,8 +454,7 @@ the sequence source and, where it applies, the signal source. It covers:
    (its rule 11: null, with `composeq:fill_oob` naming the fill). Still open,
    jointly with RFC 0004: whether out-of-bounds should instead be a non-null
    value equal to `fill_oob`, and how a consumer tells the two kinds of null
-   apart once `composeq:contigs` is lost (RFC 0004's unresolved question on
-   this).
+   apart without the contig length (RFC 0004's unresolved question on this).
 2. **Schema name.** One `slice/0.1` for both sources, or `sequence-slice` and
    `signal-slice`.
 
