@@ -432,7 +432,7 @@ tensor could not, and a loader that wants a tensor stacks the struct's fields
 **No bin table of its own.** An earlier draft had a fourth schema, a table of
 uniform bins, and a rule making a value column beside it a "bin-aligned"
 track. Both were restatements: the bins are an interval table under a tiling
-constraint, now RFC 0003 rule 11, and a value column beside them is the
+constraint, now RFC 0003's Tilings, and a value column beside them is the
 interval form (rule 1) whose rows happen to tile the genome. Whether a signal
 table is dense over the genome is a fact a consumer can check, not a form to
 declare. Truncating the last tile rather than dropping (clodius) or padding
@@ -470,7 +470,7 @@ precedents, by form:
   window function separately instead of storing a mergeable state.
 - **Bin tables.** Cooler's `bins` with implicit row id and `chrom_offset`
   index; multivec's per-chrom `(n_bins, tracks)` arrays; pbzarr's concatenated
-  `position` dimension. These are tilings (RFC 0003 rule 11) with a value
+  `position` dimension. These are uniform tilings (RFC 0003, Tilings) with a value
   column beside them.
 - **Run-length.** S4Vectors `Rle`, pyrle, bionumpy's `RunLengthArray`, mosdepth
   per-base output, cooler's suggestion of RLE for `chrom`. None uses Arrow

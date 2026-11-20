@@ -198,7 +198,7 @@ RFC 2119 / RFC 8174.
       `DISJOIN(input)`. Cells where no input interval lies are not emitted.
       This is bedtools `genomecov -bg`, mosdepth per-base runs and pyranges
       `coverage_ranges`.
-    - `reference`: a tiling as RFC 0003 rule 11 defines it: uniform bins of
+    - `reference`: a uniform tiling as RFC 0003 defines it: bins of
       width `bin_size` on every contig from 0, the last bin truncated at the
       contig length and kept, rows in contig order. This is cooler's bin
       table, bioframe `binnify` and deepTools' tiling. The cell table is
