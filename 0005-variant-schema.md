@@ -99,8 +99,8 @@ A variant call record has three parts, and attributes of each:
 | Column            | Logical type                 | Nullable | Part |
 | ----------------- | ---------------------------- | -------- | ---- |
 | `chrom`           | string (0001/7)              | no       | locus |
-| `start`           | integer, signed (rule 5)     | no       | locus; `composeq:base` = `"0"` |
-| `end`             | integer, signed (rule 5)     | no       | locus; exclusive end; `composeq:base` = `"1"` |
+| `start`           | integer, signed (rule 5)     | no       | locus |
+| `end`             | integer, signed (rule 5)     | no       | locus; exclusive end |
 | `ref`             | string                       | no       | alleles |
 | `alt`             | list<string>                 | no       | alleles; empty for a reference-only site |
 | `id`              | list<string>                 | no       | record attribute; empty when none |
@@ -147,19 +147,27 @@ A variant call record has three parts, and attributes of each:
      written), read as a 1-based inclusive end, which equals the exclusive
      0-based end;
    - for a symbolic ALT of type `<DEL>`, `<DUP>`, `<INV>`, `<CNV>` or their
-     subtypes, `start + SVLEN` for that allele, using the absolute value of
-     SVLEN for files older than 4.4 (TBD: whether `<INS>` contributes only
-     `len(REF)`, as VCF 4.5 implies);
-   - for a `<*>` or `<NON_REF>` allele in a VCF 4.5 file, `start + max(LEN)`
-     over the FORMAT `LEN` values of **all** samples in the record, whether or
-     not the caller selected them. `end` is a property of the record, and
-     MUST NOT change with the sample projection.
+     subtypes, `start + len(REF) + |SVLEN|` for that allele, which is
+     POS + |SVLEN|: POS is the base before the variant, and SVLEN counts the
+     variant's bases, not that padding base. The absolute value covers files
+     older than 4.4, which wrote a deletion's SVLEN negative. An `<INS>`
+     contributes nothing beyond `len(REF)`: its SVLEN counts inserted bases,
+     which occupy no reference;
+   - for a `<*>` or `<NON_REF>` allele, `start + max(LEN)` over the FORMAT
+     `LEN` values of **all** samples in the record, whether or not the caller
+     selected them. `end` is a property of the record, and MUST NOT change
+     with the sample projection.
 
-   This is close to noodles' `variant_end`, which oxbow uses for region
-   queries: for files before 4.5 it takes INFO `END` or REF length; for 4.5 it
-   takes the maximum of REF length, SVLEN and `LEN` over all samples. It
-   differs in applying the SVLEN clause to pre-4.5 files too (TBD). The rule
-   is this RFC's reading of VCF 4.5 §1.6.1 and is flagged for Review.
+   These clauses apply whatever version the file declares. They are VCF
+   4.5's definition of `END` (now a computed field) and of BCF `rlen`: the
+   maximum of the REF end, the SVLEN end and the `LEN` end, with `END`
+   standing in for a missing SVLEN or `LEN` as the specification itself
+   prescribes for older files. A file's index may place a record by `END` and
+   REF alone, so a region query through the index can miss a SVLEN-only
+   deletion whose padding base lies outside the region; a producer can only
+   report that. noodles' `variant_end` differs: before 4.5 it ignores SVLEN,
+   and from 4.5 it takes SVLEN as a length from POS, one base short for a
+   deletion, and counts an `<INS>`.
    Breakend records (`ALT` containing `[` or `]`) use
    `start + len(REF)`. A
    producer that emits 1-based closed output (0001/4) emits `start = POS` and
@@ -230,10 +238,10 @@ consumer splitting a record per allele has to re-slice the allele attributes.
       null. The two are not distinguished.
     - A `.` element inside a list is a null element. A list whose elements
       are all `.` (`.,.,.`) MUST be emitted as null, the same as a whole-field
-      `.`: VCF declares the two equivalent, the list's length carries no
-      information (it is fixed by the declaration and by `alt`), and null is
-      what 0001/10 means by absent. A list with some elements present keeps
-      its null elements (`1,.` → `[1, null]`). This is what oxbow does.
+      `.`. The length of an all-missing list tells a consumer nothing, and
+      one representation of "no value" keeps validity the test for it
+      (0001/10). A list with some elements present keeps its null elements
+      (`1,.` → `[1, null]`).
     - A BCF END_OF_VECTOR sentinel ends the list; the emitted list is shorter.
       A BCF MISSING sentinel is a null element.
     - A value whose text does not parse as the declared type, or whose
@@ -435,6 +443,12 @@ be `.`, a BCF vector may end early, and the spec's "`.` and `.,.,.` are
 equivalent" rule means the count is not reliable. A nullable `List` costs an
 offsets buffer.
 
+**All-missing lists are null (rule 12).** The cost falls on the producer: it
+has to see the whole list before it appends it, because a builder cannot take
+elements back. A parsed value gives it that for free; a tokenizer keeps one
+list in a buffer. What it buys is one test for "no value" on the consumer's
+side, instead of a validity check followed by a scan of the elements.
+
 **Absent Flag is `false`, not null.** A Flag has exactly two states in VCF, so
 null would be a third state that cannot occur. Glow, Hail and
 datafusion-bio-formats agree; oxbow and Exon emit null. Non-nullable `false`
@@ -609,9 +623,9 @@ what this RFC takes from each:
   - `alt`, `id` and `filter` become lists (the `|`-joined `alt` and the
     `""` for `ALT=.` are the largest user-visible change; the VEP engine
     needs a join expression);
-  - `qual` becomes `Float32`; `start`/`end` default to 0-based half-open with
-    `composeq:base` (0001 Migration), and move from `UInt32` to a signed type
-    so that POS 0 is representable (rule 5);
+  - `qual` becomes `Float32`; `start`/`end` default to 0-based half-open
+    (0001 Migration), and move from `UInt32` to a signed type so that POS 0
+    is representable (rule 5);
   - INFO moves into an `info` struct, and the single-sample special case
     goes away so that `genotypes` has the same shape for one sample as for
     many; the `fmt_` prefix is no longer needed;
@@ -703,14 +717,11 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
 
 ## Unresolved questions
 
-1. **`end` for `<INS>`, breakends and pre-4.5 SVLEN** (rule 5). Does an
-   insertion contribute `len(REF)` only? Should the SVLEN clause apply to
-   files before 4.5, where noodles does not apply it?
-2. **Which genotype form is required.** This draft requires field-major. The
+1. **Which genotype form is required.** This draft requires field-major. The
    argument is the tensor roadmap and BCF's layout; the counter-argument is
    that most prior art (Glow, Exon, BigQuery, duckhts) is sample-major.
-3. **`filter`:** empty list for PASS, or Glow's `["PASS"]`.
-4. **Allele index out of range** (rule 19): error, or kept.
+2. **`filter`:** empty list for PASS, or Glow's `["PASS"]`.
+3. **Allele index out of range** (rule 19): error, or kept.
 
 ## Future possibilities
 

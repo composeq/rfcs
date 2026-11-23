@@ -204,10 +204,12 @@ schema (and MAY project to RFC 0002's columns plus the tags).
     - `len` has the logical type integer. Producers SHOULD emit `UInt32`, which
       holds BAM's 28-bit length. Elements of the list MUST NOT be null.
     - `*` is null. An empty list does not occur from these sources.
-    - **Long CIGARs.** When a BAM or CRAM record carries the real CIGAR in a
+    - **Long CIGARs.** When a BAM record carries the real CIGAR in a
       `CG:B,I` tag and a placeholder of the form `kSmN` in the CIGAR field
-      (SAMv1 §4.2.2), producers MUST emit the CIGAR from the `CG` tag and MUST
-      NOT emit the placeholder. The consumed `CG` tag MUST NOT appear in
+      (SAMv1 §4.2.2; BAM counts operations in 16 bits, SAM text has no limit
+      and CRAM stores no CIGAR field, so the placeholder exists only in BAM),
+      producers MUST emit the CIGAR from the `CG` tag and MUST NOT emit the
+      placeholder. The consumed `CG` tag MUST NOT appear in
       `tags` or `tags_other`. A `CG` tag on a record whose CIGAR is not such a
       placeholder is an ordinary tag.
     - A producer MAY offer the SAM string form as an extra column (rule 1),
