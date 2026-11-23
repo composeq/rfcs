@@ -272,6 +272,15 @@ schemas pays. The alternatives (`stop`, `end_pos`) would break the one locus con
 the member projects already share (bioframe, polars-bio, GIQL, oxbow), and the
 transpilers already quote it.
 
+**One locus convention, so that engines need no per-format code.** A region
+filter, a tile cache or a containment check written against `chrom`, `start`
+and `end` serves every schema built on this RFC. One predicate (`end > s AND
+start < e`, with `start >= a` to assign a record to the tile it starts in)
+answered region queries over alignments, signal, intervals, features and
+variants in a browser engine built on these schemas (2026-11-23), with no
+format-specific code. That is what rule 1 fixing the names, rather than
+recommending them, is for.
+
 **`Int64` recommended, all three integer types accepted.**
 
 - Producers use all three today.

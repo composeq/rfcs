@@ -217,8 +217,10 @@ metadata follows rule 16.
     This RFC defines no statistics. Which statistics exist, how they are
     defined, which are sufficient for others and which combine across
     extents are the kernel's concern: RFC 0009 defines the UCSC summary
-    (`bases_covered, min, max, sum, sum_squares`), the two means `mean` and
-    `mean0`, and the merge identity that makes a summary an aggregate state.
+    (`bases_covered, min, max, sum, sum_squares, nan_count`), the per-base
+    `first` and `last`, the `uncovered` parameter behind the two means `mean`
+    and `mean0`, and the merge identity that makes a summary an aggregate
+    state.
     A producer that emits a statistic RFC 0009 defines MUST use its name and
     definition. A producer MAY emit a statistic no RFC defines, under a name
     that does not collide with one that is, and SHOULD document it out of
@@ -237,11 +239,14 @@ metadata follows rule 16.
     defines it: `bases_covered = validCount`, `min`, `max`, `sum`,
     `sum_squares`, the sums widened to `Float64` as RFC 0009 defines them,
     because the file stores them as 32-bit floats and the widening is part
-    of the statistic, not of the source value. Rows are passed through unchanged
-    (0001, Scope), including their extents, which the format does not
-    require to align to the zoom level's reduction size (TBD). Rows with
-    `validCount = 0` are absent from the file; a producer MUST NOT invent
-    them. Which zoom level a table came from, and that level's reduction size
+    of the statistic, not of the source value, and `nan_count` null, because
+    a zoom record does not say how many of its bases were NaN. Rows are
+    passed through unchanged (0001, Scope), including their extents: a zoom
+    record starts at the data it summarizes, not on a multiple of the
+    reduction size, so a level's records nest within the file's own pyramid
+    but align to no other grid, and a producer MUST NOT re-bin them. Rows
+    with `validCount = 0` are absent from the file; a producer MUST NOT
+    invent them. Which zoom level a table came from, and that level's reduction size
     in bases, are facts about the source (0001 rule 16): a producer SHOULD
     expose them out of band. A consumer reads the rows correctly without
     knowing the level, since each row carries its own extent.
@@ -581,13 +586,10 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
    bigWig does) and reject text bedGraph with overlaps, instead of this
    draft's choice that disjointness is not guaranteed and consumers disjoin
    when they need to (rule 5)?
-4. **Zoom record alignment.** Whether bigWig zoom extents are multiples of the
-   reduction level from 0 needs checking against kent `bbiWrite.c` (TBD). If
-   they are, rule 15 can require it.
-5. **Out-of-band track facts.** What a producer exposes beside a multi-track
+4. **Out-of-band track facts.** What a producer exposes beside a multi-track
    stream (source, units, description), and in what shape (rule 18).
 
-6. **Statistic names.** Rule 13 requires an unambiguous name and defers
+5. **Statistic names.** Rule 13 requires an unambiguous name and defers
    definitions to RFC 0009. Should this RFC list the names RFC 0009 defines,
    so a reader of a summary table has them without the cross-reference?
 

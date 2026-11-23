@@ -487,8 +487,8 @@ the sequence source and, where it applies, the signal source. It covers:
   soft-masking survives into the tensor path without changing the ACGT
   alphabet.
 - **Binned signal windows.** A window summarized into `bins` cells with the
-  UCSC summary of RFC 0009 (`bases_covered, min, max, sum, sum_squares`),
-  so that `mean` and `mean0` are both derivable. This is pybbi's
+  UCSC summary of RFC 0009 (`bases_covered, min, max, sum, sum_squares,
+  nan_count`), so that `mean` and `mean0` are both derivable. This is pybbi's
   `bins=` and pybigtools' `summary=`, and belongs with RFC 0009.
 - **Jitter.** Random shifts within `±j` of each window, as in GenVarLoader
   and bpnet-lite, as a query transformation that precedes the slice.

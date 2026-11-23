@@ -230,7 +230,9 @@ RFC 2119 / RFC 8174.
     | `coverage` | number of bases of the cell covered by ≥ 1 member (breadth) | `Int64` |
     | `overlap_sum` | Σ value × overlap length | `Float64` |
     | `overlap_frac_sum` | Σ value × overlap length / (e − s) | `Float64` |
-    | `summary` | the UCSC summary, five columns `bases_covered, min, max, sum, sum_squares` over the **per-base** values of the covered bases of the cell (defined below) | five columns |
+    | `summary` | the UCSC summary, six columns `bases_covered, min, max, sum, sum_squares, nan_count` over the **per-base** values of the covered bases of the cell (defined below) | six columns |
+    | `first` | the value at the first covered base of the cell | `Float64`, null when none |
+    | `last` | the value at the last covered base of the cell | `Float64`, null when none |
 
     `coverage` is bioframe's and polars-bio's `coverage` and bedtools
     `coverage`'s "bases covered"; it is not depth. `count` is deepTools'
@@ -241,33 +243,66 @@ RFC 2119 / RFC 8174.
     over all intervals (cooler's and GIQL's `overlap_length` weighting).
     **The UCSC summary** is this RFC's definition, and RFC 0004's summary
     form names it (its rule 13). For a cell `[a, b)` over per-base values,
-    let *n* be the number of bases in the cell that have a value. Then
-    `bases_covered = n` (UCSC's `validCount`; `Int64`), `sum = Σ value` and
-    `sum_squares = Σ value²` over those bases (`Float64`: a sum over many
-    `Float32` values loses precision in `Float32`, and a sum is this RFC's
-    computed value, not a source value under 0001 rule 9), and
-    `min`/`max` are over those bases (`Float64`, null when `n = 0`; `sum` and
-    `sum_squares` are then 0). NaN values propagate into the sums as IEEE
-    arithmetic dictates (TBD: whether to exclude them and count them
-    separately, as HiGlass hitile does). **Merge identity:** the summaries of
-    two disjoint cells combine to the summary of their union by
-    `bases_covered + bases_covered`, `min(min, min)`, `max(max, max)`,
-    `sum + sum`, `sum_squares + sum_squares`, with null `min`/`max` as the
-    identity. This is what makes the summary an aggregate state: pyramids are
-    built by repeated merging, and the conformance suite tests it. When the
-    summary is nested inside another column it is the struct
-    `Struct<bases_covered, min, max, sum, sum_squares>` with these types.
+    let *n* be the number of bases in the cell that have a value, NaN
+    included (RFC 0004 rule 4: NaN is data), and *k* the number of those
+    whose value is NaN. Then `bases_covered = n` (UCSC's `validCount`;
+    `Int64`), `nan_count = k` (`Int64`), and `sum = Σ value`, `sum_squares =
+    Σ value²`, `min` and `max` are over the `n − k` numeric bases (`Float64`;
+    the sums because a sum over many `Float32` values loses precision in
+    `Float32`, and a sum is this RFC's computed value, not a source value
+    under 0001 rule 9). `min` and `max` are null when `n − k = 0`; `sum` and
+    `sum_squares` are then 0. NaN values are thus excluded from the numeric
+    statistics and counted, as HiGlass hitile does, so that one NaN base
+    does not poison every cell above it in a pyramid; `nan_count` is what
+    makes the mean recoverable (rule 17). `nan_count` is nullable: a source
+    that cannot say how many of its bases were NaN (a stored bigWig zoom
+    level, RFC 0004 rule 15) leaves it null. **Merge identity:** the
+    summaries of two disjoint cells combine to the summary of their union by
+    `bases_covered + bases_covered`, `nan_count + nan_count` (null if either
+    is null), `min(min, min)`, `max(max, max)`, `sum + sum`, `sum_squares +
+    sum_squares`, with null `min`/`max` as the identity. This is what makes
+    the summary an aggregate state: pyramids are built by repeated merging,
+    and the conformance suite tests it. When the summary is nested inside
+    another column it is the struct `Struct<bases_covered, min, max, sum,
+    sum_squares, nan_count>` with these types. `first` and `last` are the
+    per-base values at the cell's first and last covered bases (NaN kept,
+    since it is the value there); they merge as `first` of the left cell and
+    `last` of the right, and they are what a value-preserving line
+    rendering (M4) needs beside `min` and `max`. Selecting a *member record*
+    of a cell (the first by start, the one with the largest value) is a
+    different operation, not a statistic of this RFC.
 
-17. **Derived statistics.** These are computed from the summary, not stored
-    beside it unless asked for. An implementation that emits one MUST use
-    its name as the column name, and MUST NOT expose a bare `mean`, which
-    RFC 0004 rule 13 rejects as a name:
+17. **Uncovered bases, and derived statistics.** The per-base statistics
+    (`summary`, `first`, `last`, and the derived statistics below) take one
+    parameter, `uncovered`, which says what a base no member covers is worth
+    before aggregation (pybigtools' `values(uncovered=)`):
+    - `uncovered = null` (the default): uncovered bases take part in no
+      statistic; a cell with no covered base has `bases_covered = 0` and
+      null `min`, `max`, `first`, `last` and means.
+    - `uncovered = 0`: every uncovered base is taken to have the value 0, so
+      no cell is empty, `bases_covered` counts every base (and `coverage_frac`
+      is 1), and the statistics are over all `b − a` bases.
+
+    Which it was is in the column name: a per-base statistic computed under
+    `uncovered = 0` carries the suffix `0` (`mean0`, `min0`, `max0`,
+    `std0`, `first0`; `sum` and `sum_squares` are unchanged by zeros and keep
+    their names), so a consumer reads the column correctly without the
+    parameter record (RFC 0004 rule 13). No other fill value is a statistic
+    anyone names; a consumer that wants uncovered bases to read as some
+    other number applies it to the output under RFC 0001 rule 12. The
+    member statistics (`count`, `coverage`, `overlap_*`) do not depend on
+    `uncovered`.
+
+    Derived statistics are computed from the summary, not stored beside it
+    unless asked for. An implementation that emits one MUST use its name as
+    the column name, and MUST NOT expose a bare `mean`, which RFC 0004 rule 13
+    rejects as a name:
 
     | Name | Definition |
     | --- | --- |
-    | `mean` | `sum / bases_covered`; null when `bases_covered = 0` (pyBigWig, pybbi, UCSC `mean`) |
-    | `mean0` | `sum / (b − a)`, uncovered bases as 0 (UCSC `mean0`, pybigtools `uncovered=0`, mosdepth `--by`, Bioconductor `binnedAverage`) |
-    | `std` | `sqrt(sum_squares / n − (sum / n)²)`, `n = bases_covered`; null when `n = 0` |
+    | `mean` | `sum / (bases_covered − nan_count)`; null when that is 0 or `nan_count` is null (pyBigWig, pybbi, UCSC `mean`) |
+    | `mean0` | `mean` under `uncovered = 0`: `sum / ((b − a) − nan_count)` (UCSC `mean0`, pybigtools `uncovered=0`, mosdepth `--by`, Bioconductor `binnedAverage`) |
+    | `std` | `sqrt(sum_squares / n − (sum / n)²)`, `n = bases_covered − nan_count`; null when `n = 0` |
     | `coverage_frac` | `bases_covered / (b − a)` (UCSC `coverage`; named to avoid this RFC's `coverage` count) |
 
 18. **`summary` needs disjoint input.** The UCSC summary is defined over
@@ -324,11 +359,12 @@ RFC 2119 / RFC 8174.
 
 21. **Empty cells and bases.** In forms (a), (b) and (c), a base or cell with
     no contribution is **absent**; absence means zero for `count`, `sum`,
-    `coverage` and `overlap_*`, and "no data" for `summary` and the means. In
-    form (d) every base is present: `count`-like aggregates hold `0`, and
-    `summary.min`, `summary.max` and `mean` slots with no data are null (`mean0`
-    and `coverage_frac` are 0 there, by definition)
-    with a declared fill the consumer applies under RFC 0001 rule 12. Out-of-contig bases of a
+    `coverage` and `overlap_*`, and "no data" for `summary`, `first`, `last`
+    and the means. In form (d) every base is present: `count`-like aggregates
+    hold `0`, and `summary.min`, `summary.max`, `first`, `last` and `mean`
+    slots with no data are null (`mean0` and `coverage_frac` are 0 there, by
+    definition; under `uncovered = 0` no slot is empty, rule 17) with a
+    declared fill the consumer applies under RFC 0001 rule 12. Out-of-contig bases of a
     window are RFC 0008's concern, not this RFC's.
 
 22. **Types.** Positions follow RFC 0001 rule 6. Weighted accumulation MUST be
@@ -345,9 +381,9 @@ RFC 2119 / RFC 8174.
     the summed weight of §A is `value` or `delta` (rule 19), and the width of
     a cell is `end − start` (rule 14). The parameters the operation ran with
     (position rule, shifts, `spliced`, `stranded`, the weight column, grid
-    kind and `bin_size`, requested aggregates, `scale_factor`, whether empty
-    cells were omitted, and the predicate the caller filtered the input with
-    before the operation) are facts about the
+    kind and `bin_size`, requested aggregates, `uncovered`, `scale_factor`,
+    whether empty cells were omitted, and the predicate the caller filtered
+    the input with before the operation) are facts about the
     operation, not about the stream, and a consumer reads every value
     correctly without them. A producer therefore MUST NOT put them in Arrow
     metadata under a new key, and this RFC defines no `composeq:` key (RFC
@@ -425,6 +461,13 @@ edge and invents signal; a dropped one is reported. ArchR drops fragments
 outside `[1, chromLength]`. `span` clips instead because a span that reaches
 the edge genuinely covers the bases up to it.
 
+**Contig lengths from the caller, not the stream (rule 3).** Every grid, every
+clip and every tiling engine needs them, for every query, and none of that
+work is done per batch: an engine takes the lengths once from the index, the
+header or the genome it serves. Putting them in a window's metadata would
+repeat a fact the engine already holds and would not survive the first
+operation that drops metadata (RFC 0001, Rationale).
+
 **Boundary deltas as a defined form.** Deltas are two rows per record, are
 produced by a plain projection plus `GROUP BY`, and integrate to runs with a
 cumulative sum. GIQL #246's sweep-line plan and quadrat's `coverage_deltas`
@@ -435,6 +478,19 @@ consumer must integrate before it can read a value.
 **`mean` and `mean0` both named, bare `mean` forbidden.** The notes found the
 same word meaning two things in seven tools. Naming both after UCSC
 `bigWigAverageOverBed`, the one tool that always reports both, costs nothing.
+Behind the two names is one parameter, `uncovered` (rule 17), taken from
+pybigtools, which keeps what an uncovered base is worth *before* aggregation
+apart from the fills a consumer applies afterwards (`composeq:fill`,
+`composeq:fill_oob`); the name suffix is how the parameter stays visible in
+the data without a `min0`/`max0`/`std0` zoo being defined one by one.
+
+**NaN excluded and counted.** Under IEEE propagation one NaN base makes a
+whole cell's `sum`, `mean`, `min` and `max` NaN at every level of a pyramid
+above it. Excluding NaN from the numeric statistics while counting it
+(`nan_count`) is datashader's semantics (`count()` counts glyphs, `count(col)`
+counts non-NaN values, `sum`/`min`/`max`/`mean` skip NaN), GIS resampling's
+`skipna`, and HiGlass hitile's `nan_count`; the explicit count is what keeps
+the summary mergeable.
 
 **Float64 accumulation, integer counts allowed.** Summing many `Float32`
 weights drifts; summing in `Float64` and narrowing once does not, at
