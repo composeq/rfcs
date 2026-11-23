@@ -22,7 +22,8 @@ window form, a `FixedSizeList<T>[L]` of the track's values in the source's
 type, one track per struct field when there are several. A `-` strand
 query returns the reverse complement of sequence and the position-reversed
 signal. The caller has to say what happens when a query leaves its contig
-(`error`, `pad` or `drop`); silent truncation is forbidden. The operation does
+(`error`, `pad`, `drop` or `clip`); truncation the caller did not ask for is
+forbidden. The operation does
 nothing else: one-hot encoding of the result and centering of the queries are
 transforms on the output and the input, recorded under Future possibilities.
 This RFC fulfills the "Slicing" future possibility of RFC 0002.
@@ -106,8 +107,8 @@ Future possibilities).
    A `chrom` that names no contig of the source is an error under every
    out-of-bounds policy.
 
-3. **Out-of-bounds policy.** The caller MUST choose one of `error`, `pad` or
-   `drop`. Producers MUST NOT supply a default. A query is **out of bounds**
+3. **Out-of-bounds policy.** The caller MUST choose one of `error`, `pad`,
+   `drop` or `clip`. Producers MUST NOT supply a default. A query is **out of bounds**
    when `start < 0` or `end > length(chrom)`. A negative `start` is handled
    exactly like an `end` past the contig, on the other side.
    - `error`: the operation fails on the first out-of-bounds query.
@@ -117,8 +118,13 @@ Future possibilities).
      outside the contig is allowed and is all padding.
    - `drop`: out-of-bounds queries produce no output row. The remaining rows
      keep query order.
+   - `clip`: the slice is the part of the query inside the contig. The row
+     keeps the query's columns (rule 4), so a consumer places the slice at
+     `max(start, 0)` and reads its width from its length. A query entirely
+     outside the contig yields an empty slice. The output is ragged (rule 6)
+     unless the clipped lengths happen to agree.
 
-   Producers MUST NOT truncate a slice to the contig under any policy.
+   Producers MUST NOT truncate a slice under any other policy.
 
 ### Output
 
@@ -143,7 +149,8 @@ Future possibilities).
      rule 4). The column and its elements MUST NOT be null.
    - A `-` strand query returns the reverse complement (rule 8).
    - Under `pad`, padding is applied in reference coordinates, before any
-     reverse complement (rule 9).
+     reverse complement (rule 9). Under `clip`, the slice is the in-contig
+     part of the query, reverse complemented as a whole.
 
 7. **Which batch a query lands in** is the producer's choice, as in RFC 0002
    rule 9. A `FixedSizeList` column MUST have the same `L` in every batch of
@@ -221,7 +228,8 @@ Future possibilities).
     a parameter of the operation and is reported out of band (RFC 0001 rule
     16); its effect is already in the data: under `pad` every window has its
     query width and padded positions are `N` bytes or nulls over
-    `composeq:fill_oob`, and under `drop` the dropped rows are absent. A
+    `composeq:fill_oob`, under `drop` the dropped rows are absent, and under
+    `clip` a slice is shorter than its query by what lay outside. A
     producer SHOULD expose the policy through the same side channel as other
     parameters it was run with.
 
@@ -252,10 +260,15 @@ region string fails for duplicate queries, which training sets often contain.
 by more than a third of the tools surveyed, so any default would surprise most
 users. Three of the five behaviors in the wild (truncate, `""`, drop-silently)
 change the output shape without saying so. Requiring the caller to choose from
-`error | pad | drop` costs one argument and removes the class of bugs that
-quadrat's clip-and-zero-pad was written to avoid. Truncation is excluded
-outright rather than offered as a fourth policy because its output cannot be
-told from a correct one.
+`error | pad | drop | clip` costs one argument and removes the class of bugs
+that quadrat's clip-and-zero-pad was written to avoid. `clip` is a policy
+rather than an excluded truncation because the echo makes its output
+tellable: the row keeps the query it answers, and its length says how much of
+that query lay inside the contig. What the RFC forbids is clipping the caller
+did not ask for, the silent kind that breaks a fixed batch or shifts sequence
+against signal. A genome browser wants `clip`: a view that hangs off the end
+of a chromosome shows the bases that exist, which is also what `samtools
+faidx` and pysam do.
 
 **`N` as the sequence pad.** It is what pyfaidx (`default_seq`), GenVarLoader
 and Selene use, it is the only base that encodes to all-zero in the one-hot,
@@ -407,7 +420,9 @@ the sequence source and, where it applies, the signal source. It covers:
 - **Contig start and end under each policy:** a window overhanging the start
   (`start < 0`), one overhanging the end, and one entirely outside. `error`
   fails; `pad` keeps the query width with `N` / `fill_oob` on the correct
-  side; `drop` removes the row and keeps the others in order.
+  side; `drop` removes the row and keeps the others in order; `clip` keeps
+  the row with its query echoed and the in-contig bytes, and an empty slice
+  for the window entirely outside.
 - **`-` strand with padding:** a window overhanging the contig's end, queried
   on `-`. The padding appears at the start of the slice and the remaining
   bytes are the reverse complement of the `+` slice.
