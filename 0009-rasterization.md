@@ -83,9 +83,9 @@ RFC 2119 / RFC 8174.
 
 3. **Contig lengths** are required by both operations. They come from the
    caller, or from a side channel of the input (RFC 0001 rule 16); the stream
-   does not carry them. A record on a contig not in the list MUST be dropped and the
-   number of dropped records SHOULD be reported. If neither source names a
-   length, an implementation MUST refuse rather than guess.
+   does not carry them. A record on a contig not in the list MUST be dropped.
+   If neither source names a length, an implementation MUST refuse rather
+   than guess.
 
 ### A. Event rasterization
 
@@ -109,8 +109,9 @@ RFC 2119 / RFC 8174.
    soft and hard clips are outside the span; `D` and `N` operations are inside
    it. For an interval input, `start` and `end` are taken as given. A record's
    **5′ end** is `start` on the forward strand and `end − 1` on the reverse
-   strand (flag `0x10`, or `strand = "-"`); its **3′ end** is the other one. A
-   record with null or `?` `strand` is treated as forward.
+   strand; its **3′ end** is the other one. A record is reverse when its
+   `strand` is `-`, or, for a table without a `strand` column, when flag
+   `0x10` is set; a record with null or `?` `strand` is treated as forward.
 
 6. **Shifts.** `start_shift` and `end_shift`, default `0`, are added to
    `start` and `end` respectively **before** a position is taken. Therefore
@@ -168,8 +169,8 @@ RFC 2119 / RFC 8174.
     one.
 
 11. **Bounds.** A contribution whose position lies outside `[0, length)` of
-    its contig, including one moved there by a shift, is dropped, not clamped,
-    and the count of dropped contributions SHOULD be reported. `span`
+    its contig, including one moved there by a shift, is dropped, not clamped.
+    `span`
     instead clips to the contig: a record ending on or past the contig's
     length closes with `−1` at `length`, one starting at or past `length`
     contributes nothing, and a skipped run's events are clipped the same way.
@@ -457,9 +458,19 @@ QC, and it is a different operation (pair the mates, then rasterize the
 fragment), noted under Future possibilities.
 
 **Drop, not clamp, shifted events.** A clamped event piles up at the contig
-edge and invents signal; a dropped one is reported. ArchR drops fragments
+edge and invents signal; a dropped one is absent. ArchR drops fragments
 outside `[1, chromLength]`. `span` clips instead because a span that reaches
 the edge genuinely covers the bases up to it.
+
+**Drop counts are the API's to surface, not the stream's.** Rules 3 and 11
+drop records and contributions, and a caller should be able to learn how
+many, so that a shift that lost events does not pass unnoticed. An earlier
+draft said the count SHOULD be reported, which named no place and could not
+be checked: the output has no row for it, and metadata is not the place
+(rule 23). How an implementation tells its caller is its API's business, as
+the parameters it ran with are: a return value beside the batch, a warning,
+a manifest entry. quadrat's manifest and the reference kernel's report both
+carry the count.
 
 **Contig lengths from the caller, not the stream (rule 3).** Every grid, every
 clip and every tiling engine needs them, for every query, and none of that
@@ -611,8 +622,8 @@ with contig lengths, and the expected output is stated in form (a).
    `[100,150)` under `five_prime` with `start_shift = 4, end_shift = -4`:
    points at 104 (`+`) and 145 (`-`). With `end_shift = -5`: 104 and 144.
 8. **Shifted event off the contig.** Contig length 150, reverse read covering
-   `[100,150)` with `end_shift = +4`: no contribution, one drop reported.
-   Forward read at `start = 0` with `start_shift = -4`: the same.
+   `[100,150)` with `end_shift = +4`: no contribution. Forward read at
+   `start = 0` with `start_shift = -4`: the same.
 9. **Span clipped, deltas sum to zero.** Contig length 120, read covering
    `[100,150)`: `span` gives `[100,120) = 1`; deltas `+1@100, −1@120`; the
    per-contig delta sum is 0. A read at `start = 120` contributes nothing.
