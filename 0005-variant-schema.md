@@ -107,9 +107,9 @@ A variant call record has three parts, and attributes of each:
 | `qual`            | float32                      | yes      | record attribute |
 | `filter`          | list<string>                 | yes      | record attribute; rule 8 |
 | `info`            | struct<declared keys>        | no       | record and allele attributes; rules 9–15 |
-| `info_undeclared` | map<string, string>          | yes      | record attributes not declared; rule 15 |
-| `genotypes`       | struct<sample_id: list<string>, {KEY}: list<T>> | yes | observations, field-major; rules 17, 21 |
-| `samples`         | list<struct<sample_id: string, {KEY}: T>> | yes | observations, sample-major; rules 18, 21; optional |
+| `info_other`      | map<string, string>          | no       | record attributes not declared; rule 15 |
+| `genotypes`       | struct<sample_id: list<string>, {KEY}: list<T>[, other: list<map<string, string>>]> | yes | observations, field-major; rules 17, 21 |
+| `samples`         | list<struct<sample_id: string, {KEY}: T[, other: map<string, string>]>> | yes | observations, sample-major; rules 18, 21; optional |
 
 1. **Names and order.** Producers MUST emit columns under these names, in
    this order when all are present. A producer MAY emit a subset. Consumers
@@ -257,12 +257,12 @@ consumer splitting a record per allele has to re-slice the allele attributes.
     is what a consumer needs to read it (0001/16); the declaration itself is
     a fact about the source and is exposed out of band (rule 24).
 
-15. **Catch-all.** A producer MAY offer `info_undeclared`, a `Map<Utf8, Utf8>`
+15. **Catch-all.** A producer MAY offer `info_other`, a `Map<Utf8, Utf8>`
     holding every INFO key not in the declared set, in record order, with the
     raw text after `=` as the value (0001/13). A key with no `=` (an
-    undeclared Flag) has a null value. The column is null when the record has
-    no undeclared key. A key neither declared nor gathered here is not in the
-    stream.
+    undeclared Flag) has a null value. The column is never null: a record
+    with no undeclared key has an empty map. A key neither declared nor
+    gathered here is not in the stream.
 
 ### Observations (FORMAT and genotypes)
 
@@ -281,12 +281,20 @@ consumer splitting a record per allele has to re-slice the allele attributes.
     the field is missing for that sample. The `genotypes` column is null only
     when the file has no samples (a sites-only VCF); a producer MAY omit the
     column in that case. The FORMAT children MAY be restricted to a subset of
-    keys the caller names; `sample_id` is always present.
+    keys the caller names; `sample_id` is always present. A producer MAY
+    offer a last child `other`, a `List<Map<Utf8, Utf8>>` with one map per
+    sample holding that sample's FORMAT keys not in the declared set, in
+    record order, with the raw token text as the value (0001/13); a sample
+    with none has an empty map, and the list, like every other, has one
+    element per sample. A header that declares a FORMAT key named `sample_id`
+    or `other` is an error: both are children of the struct that are not
+    keys.
 
 18. **Sample-major form (optional).** A producer MAY also, or instead on
     request, emit `samples`, a `List<Struct<sample_id: Utf8, {KEY}: T>>` with
     one struct per sample in the same order and with the same children as
-    rule 17, `sample_id` first (rule 21). The two
+    rule 17, `sample_id` first (rule 21) and, when offered, `other` as a
+    `Map<Utf8, Utf8>` of that sample's undeclared keys. The two
     forms hold the same information and MUST be convertible into each other
     without loss. A producer MUST NOT emit both by default; if both are
     requested, both are emitted.
@@ -615,8 +623,8 @@ what this RFC takes from each:
   - replace `FixedSizeList` with `List`; emit `false` for absent Flags;
   - emit `start = −1` for POS 0 instead of null (rule 5);
   - report errors for unparseable INFO values and GT alleles instead of
-    nulling or dropping them (0001/11); add `info_undeclared` instead of
-    dropping undeclared keys.
+    nulling or dropping them (0001/11); add `info_other` and `genotypes.other`
+    instead of dropping undeclared keys.
 
   These are breaking changes and need a matching version bump.
 - **datafusion-bio-formats / polars-bio:**
@@ -657,7 +665,8 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   (null);
 - FILTER `PASS`, `.`, one failure and two failures;
 - INFO Flag present and absent (`true`/`false`, never null); an undeclared
-  key, landing in `info_undeclared`; a whole-field `.`; `.,.,.`;
+  key, landing in `info_other`, and an undeclared FORMAT key, landing in
+  `other` for the samples that have it; a whole-field `.`; `.,.,.`;
 - a BCF with END_OF_VECTOR and MISSING inside the same vector (shorter list
   with a null element);
 - GT: `0/1`, `0|1`, `./1`, `./.`, `.`, haploid `1`, `|0/1`, `0/1|2`, and a

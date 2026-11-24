@@ -15,7 +15,8 @@ supersedes: null
 Define one Arrow schema, **Feature annotation 0.1**, for records read from GFF3
 and GTF files: one row per line, with the nine columns of the text format
 mapped onto `chrom`, `source`, `type`, `start`, `end`, `score`, `strand`,
-`phase` and a lossless `attribute_pairs` column. Two columns, `id` and
+`phase` and an `attributes_other` column for the attributes no other column
+holds. Two columns, `id` and
 `parent_ids`, promote the identifiers that link rows into a hierarchy. A
 typed projection of declared attribute keys is optional. Coordinates, strand,
 null and metadata follow RFC 0001. Derived forms (transcript models,
@@ -76,7 +77,7 @@ A feature record is RFC 0003's interval with a kind, an identity and attributes 
 | **Locus** | `chrom`, `start`, `end`, `strand` | where (RFC 0001 rules 1, 3–4, 6–8) |
 | **Kind** | `type` | what the feature is; the one required field beyond the locus |
 | **Identity** | `id`, `parent_ids` | the feature's name in a hierarchy and the features it belongs to. Several rows may share an `id` and together form one feature |
-| **Attributes** | `source`, `score`, `phase`, `attribute_pairs`, `attributes` | fixed attributes the formats give every row, the open-ended key-value bag, and a typed projection of declared keys |
+| **Attributes** | `source`, `score`, `phase`, `attributes_other`, `attributes` | fixed attributes the formats give every row, the key-value pairs no other column holds, and a typed projection of declared keys |
 
 A feature with no hierarchy (no `id`, no parents) is the type with the
 identity part empty, which is what most BED-like annotations are once given a
@@ -94,7 +95,7 @@ identity part empty, which is what most BED-like annotations are once given a
 | `source`          | string                                 | yes      | column 2              | column 2                          |
 | `score`           | float32                                | yes      | column 6              | column 6                          |
 | `phase`           | uint8                                  | yes      | column 8              | column 8, frame                   |
-| `attribute_pairs` | list<struct<key: string, value: string>> | no     | column 9              | column 9                          |
+| `attributes_other` | list<struct<key: string, value: string>> | no    | column 9, remainder   | column 9, remainder               |
 | `attributes`      | struct<…: list<string>>                | yes      | declared keys         | declared keys                     |
 
 1. **Names and order.** Producers MUST emit columns under these names. If a
@@ -105,7 +106,7 @@ identity part empty, which is what most BED-like annotations are once given a
 
 2. **Default set.** By default a producer SHOULD emit every column except
    `attributes`, which is emitted when the caller declares keys (rule 12);
-   `attribute_pairs` is present when the producer offers it (rule 11).
+   `attributes_other` is present when the producer offers it (rule 11).
 
 ### Locus
 
@@ -155,7 +156,7 @@ identity part empty, which is what most BED-like annotations are once given a
     **`parent_ids`** is the list of decoded `Parent` values in source order; a
     row with no `Parent` has no parents, which is the empty list, not null
     (the same rule as RFC 0005's `alt`: a set with nothing in it is a value).
-    Both also remain in `attribute_pairs`.
+    Neither remains in `attributes_other` (rule 11).
     Producers MUST NOT check that a parent exists in the file; the parent may
     come later, or in another file.
 
@@ -164,14 +165,19 @@ identity part empty, which is what most BED-like annotations are once given a
     such row is a row of this schema. Producers MUST NOT merge, deduplicate,
     rename or reject them. Consumers that need one record
     per feature group by `id`. No ordering column is defined for the parts;
-    NCBI's `part=X/Y` attribute, where present, stays in `attribute_pairs` (an
+    NCBI's `part=X/Y` attribute, where present, stays in `attributes_other` (an
     optional `part` column is Unresolved question 1).
 
 ### Attributes
 
-11. **`attribute_pairs`** is the lossless catch-all, which a producer MAY
-    offer (RFC 0001 rule 13): `List<Struct<key: Utf8 non-null, value: Utf8
-    non-null>>`, one pair per value, in source order.
+11. **`attributes_other`** is the catch-all, which a producer MAY offer (RFC
+    0001 rule 13): `List<Struct<key: Utf8 non-null, value: Utf8 non-null>>`,
+    one pair per value, in source order, holding every pair of column 9 that
+    no other column of the row holds: not a declared key (rule 12), and not
+    a pair hoisted into `id` or `parent_ids` (`ID` and `Parent` for GFF3;
+    for GTF, the `gene_id` and `transcript_id` pairs rule 19 takes for the
+    row's type, so an exon's `gene_id` stays while a transcript's does not).
+    The column is never null; a row with nothing left has an empty list.
     - A GFF3 attribute with *n* comma-separated values gives *n* consecutive
       pairs with the same key: `Parent=a,b` gives `[{Parent, a}, {Parent,
       b}]`.
@@ -213,7 +219,7 @@ identity part empty, which is what most BED-like annotations are once given a
 14. Producers SHOULD set each field's `nullable` flag as in the table. The
     placeholders of these formats are `.` in columns 2, 6, 7 and 8, each of
     which becomes null (RFC 0001 rule 10), and `.` in column 9, which is the
-    empty set and becomes an empty `attribute_pairs` (rule 11). Anything a producer cannot parse MUST be
+    empty set and becomes an empty `attributes_other` (rule 11). Anything a producer cannot parse MUST be
     reported as an error (RFC 0001 rule 11), including a line with fewer than
     nine tab-separated columns, a non-integer position, a non-numeric score
     and an out-of-range phase. Lines MUST NOT be skipped silently.
@@ -228,11 +234,8 @@ identity part empty, which is what most BED-like annotations are once given a
     In particular there is no key naming the source format. Rule 19 makes
     `id` and `parent_ids` derived for GTF and transcribed for GFF3, but a
     consumer does not need the format to read them: both columns mean the
-    same thing in both cases. A consumer that wants the distinction can
-    find it in the data: a row from a GTF file carries `gene_id` and, below
-    the gene level, `transcript_id` pairs in `attribute_pairs` and never an `ID`
-    pair, while a GFF3 row with a non-null `id` carries an `ID` pair. A
-    producer SHOULD also expose the format it was told to read (Scope) out
+    same thing in both cases. A consumer that wants the distinction takes
+    it from the producer, which SHOULD expose the format it was told to read (Scope) out
     of band, next to the directives (rule 20).
 
 ### Mapping from GFF3
@@ -353,7 +356,8 @@ an offsets buffer and nothing else.
 **Promoting `id` and `parent_ids`.** ADAM, Glow and GA4GH all promote them,
 because the hierarchy is unusable without parsing attributes. GA4GH's single
 `parent_id` cannot represent GFF3's multiple parents; a list can. The values
-stay in `attribute_pairs` too, which keeps the catch-all lossless.
+leave `attributes_other`: the catch-all holds what no other column holds (RFC
+0001 rule 13), and column 9 can be rebuilt from the row.
 
 **Deriving them for GTF.** The alternative is to leave both null for GTF and
 let users read `gene_id`/`transcript_id` from the typed projection. That is
@@ -372,10 +376,11 @@ rule 14 maps a placeholder to null because null means *absent*, and an empty
 set is not absent. Null is kept for the scalar fields `source`, `score`,
 `phase` and `strand`, where `.` does mean no value.
 
-**The typed struct is `attributes`, the catch-all `attribute_pairs`.** The
+**The typed struct is `attributes`, the catch-all `attributes_other`.** The
 struct is what a caller who declared keys works with, so it gets the plain
-name, as `tags` does in RFC 0006 next to `tags_other`; the catch-all's name
-says what it is, a list of pairs.
+name, as `tags` does in RFC 0006 next to `tags_other`; the catch-all is named
+for the struct it completes (RFC 0001 rule 13). It is a list of pairs rather
+than a map because GFF keys repeat and their order is data.
 
 **Keeping discontinuous features as rows.** gffutils rejects them by default
 and renames them under `merge`; gffbase builds a `segments` table for them.
@@ -465,7 +470,7 @@ unparseable lines (oxbow, datafusion-bio-formats).
 - **oxbow:** rename `seqid` to `chrom` and `frame` to `phase`; default to
   0-based half-open with `composeq:base` labels, keeping `coords="11"` as the
   labeled alternative; emit `Int64` positions; keep `?` distinct from null;
-  add `id` and `parent_ids`; add the `attribute_pairs` list of pairs as the default
+  add `id` and `parent_ids`; add the `attributes_other` list of pairs as the default
   column and move the current struct (with its scan) to the `attributes`
   projection, every field `List<Utf8>`, keys in declaration order rather than
   alphabetical; report errors instead of null for attribute parse failures and
@@ -504,9 +509,9 @@ The suite will provide GFF3 and GTF input files and their expected output as
 Arrow IPC, in both coordinate conventions. It tests the mapping from lines to
 rows, not parsing beyond what the Specification states. Fixtures:
 
-- **GFF3 multi-value:** `Parent=a,b` gives `parent_ids = ["a", "b"]` and two
-  `attribute_pairs` entries; `Parent=a;Parent=b` gives the same; a row with no
-  `Parent` gives `parent_ids = []`.
+- **GFF3 multi-value:** `Parent=a,b` gives `parent_ids = ["a", "b"]` and no
+  `attributes_other` entry for them; `Parent=a;Parent=b` gives the same; a
+  row with no `Parent` gives `parent_ids = []`.
 - **Percent-encoding:** `%3B`, `%3D`, `%2C` and `%25` decode to `;`, `=`, `,`
   and `%` with no further splitting; a value with both `%2C` and an unescaped
   `,` gives two values, one containing a comma; `source` of
@@ -516,7 +521,7 @@ rows, not parsing beyond what the Specification states. Fixtures:
 - **Discontinuous CDS:** three rows sharing one `ID` give three rows with the
   same `id`, none dropped.
 - **Zero-length feature:** GFF3 `start == end == 100` gives the empty interval
-  `[100, 100)`; a `.` in column 9 gives an empty `attribute_pairs`, not null.
+  `[100, 100)`; a `.` in column 9 gives an empty `attributes_other`, not null.
 - **Strand and placeholders:** `?` gives `"?"`; `.` gives null in `strand`,
   `source`, `score` and `phase` (column 9's `.` is the empty list, above);
   `.` in `type` is an error; phase
@@ -531,7 +536,7 @@ rows, not parsing beyond what the Specification states. Fixtures:
   `transcript` and `exon` rows give the `id`/`parent_ids` of rule 19.
 - **Typed projection:** a declared key absent from a row gives null; present
   once gives a one-element list; an undeclared key is only in
-  `attribute_pairs`.
+  `attributes_other`, and a declared one is not there.
 - **CRLF:** a CRLF file gives the same table as its LF twin.
 - **Errors:** eight columns; a non-integer start; start greater than end;
   invalid UTF-8; a GFF3 attribute with no `=`.
@@ -541,7 +546,7 @@ rows, not parsing beyond what the Specification states. Fixtures:
 ## What would make this a mistake
 
 - **The list of pairs is too slow to use.** If every consumer's first step
-  is to turn `attribute_pairs` into a map or struct, the catch-all should have
+  is to turn `attributes_other` into a map or struct, the catch-all should have
   been a map of lists, and key order would not have mattered.
 - **Splitting every GFF3 value on commas breaks real data.** Writers that
   never escape exist. If `Note` and `product` values routinely come back in

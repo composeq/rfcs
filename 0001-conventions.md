@@ -194,7 +194,11 @@ parent.
     arrives at the declaration is its own concern. Each schema RFC says which
     types such a column may have, and the shape of a column that gathers the
     undeclared remainder if one is offered; a value neither declared nor
-    gathered is not in the stream. Variable columns of an open-ended
+    gathered is not in the stream. Such a column holds what no other column
+    of the row holds, is never null (an empty container when nothing
+    remains), and is named `<struct>_other` beside the struct it complements,
+    or `rest` where the declared part is positional top-level columns; its
+    container shape and value text are the format's. Variable columns of an open-ended
     set SHOULD be nested in one struct (`tags`, `info`, `attributes`) so that a
     source's own keys never collide with the schema's columns; a set the format
     itself fixes (BED's standard columns) can be flat.
@@ -338,6 +342,14 @@ output and fails after the first engine. A side channel makes the dependency
 visible, and keeps the stream's metadata small enough that dropping it costs
 nothing.
 
+**One rule for catch-alls.** The schema RFCs each shaped their catch-all
+after the format: one string of remaining fields for BED, maps for SAM tags
+and INFO keys, a list of pairs for GFF attributes whose keys repeat. What they
+share is rule 13's: a remainder, so that nothing is in the stream twice; never
+null, since "nothing undeclared" is a value and not an absence; and a name
+that says which declared struct it completes. An earlier draft left the names
+to each RFC, and they drifted four ways.
+
 **Natural values (Scope).** RFC 0002 already decodes Phred+33 quality strings
 into integers. The cost is decoding work in producers, plus a commitment about
 meaning: qualities are integers. The gain is that no schema RFC has to define
@@ -445,11 +457,6 @@ Each schema RFC's conformance suite includes these checks for its columns:
 1. **Key namespace.** Should keys be `composeq:`-prefixed (rule 16), or should
    CompoSeq share datafusion-bio-formats' `bio.` namespace, which already
    carries contigs and header metadata?
-2. **Catch-all column names.** Each schema names the field that gathers its
-   undeclared remainder (rule 13) for itself: `rest` (0003), `info_undeclared`
-   (0005), `tags_other` (0006), `attribute_pairs` (0007). Each name says what
-   that column holds, and a uniform suffix would say less; whether to
-   standardize the pattern anyway is deferred.
 
 ## Future possibilities
 

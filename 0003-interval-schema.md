@@ -194,8 +194,10 @@ reading BED and nothing else.
     typed from an autoSql declaration, a named set (rule 15), or the caller.
     An empty field or a `.` is the placeholder: null in a non-string
     attribute, the value in a string one (RFC 0001 rule 10). A producer MAY
-    keep the untyped remainder in a column `rest` of logical type list<string>
-    in a raw or otherwise undefined format.
+    keep the untyped remainder in a column `rest` of logical type string: the
+    fields past the declared columns as the source has them, tab-joined,
+    which is what bigBed stores; never null, and empty when nothing remains
+    (RFC 0001 rule 13).
 
 15. **Named attribute sets.** A producer SHOULD accept these names as
     declarations. Each names the attribute columns, in source order, that
@@ -342,11 +344,11 @@ attributes are the second case: their set is declared before the first batch,
 and no file can introduce a colliding name. Nesting `signal_value` under a
 struct would serve no purpose that the declaration does not already serve.
 
-**`rest` as a list of strings with no defined structure.** oxbow and
-datafusion-bio-formats keep one tab-joined string; a list with one element per
-field would save a second parse. What the elements are is left to the
-producer: the column exists so that untyped fields are not lost, and a caller
-that wants them typed declares them.
+**`rest` as one string.** oxbow and datafusion-bio-formats keep one
+tab-joined string, and bigBed stores exactly that. A list with one element per
+field would save a consumer a split, but a consumer that wants fields typed
+declares them, and the one string is lossless by construction, tabs included,
+at no cost. The column exists so that untyped fields are not lost.
 
 **narrowPeak `-1` kept.** Every tool surveyed keeps it (rtracklayer, ADAM,
 ENCODE's own definitions). RFC 0001 rule 10 settles this: ENCODE's autoSql
@@ -454,7 +456,7 @@ handling. Fixtures (TBD, to be generated):
 - a BED6+4 narrowPeak with `-1` in `p_value`, `q_value` and `peak` (kept),
   read under the `narrowPeak` name and under an equivalent caller declaration
   (identical output); broadPeak and gappedPeak
-- BED6+3 read as `bed6+` (the three fields present in `rest`) and as `bed6+3`
+- BED6+3 read as `bed6+` (the three fields present in `rest`, tab-joined) and as `bed6+3`
   (three string columns); an empty custom field (null in a non-string
   attribute, `""` in a string attribute); `.` in a string attribute (kept)
 - a bigBed built from the BED12 fixture with `bedToBigBed` and no `.as`:
