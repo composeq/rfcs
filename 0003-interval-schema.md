@@ -276,8 +276,8 @@ reconstruct it without the table; with rows in the order of the contig list it w
 built from, then by `start`, a row's number identifies its tile. These are
 constraints on an interval table, not separate schemas; a tiling carries
 `composeq:schema` `interval/0.1` like any other. A rasterization kernel uses a
-uniform tiling as its reference grid, and a signal table whose rows form a
-tiling is dense over the genome.
+uniform tiling as a grid (RFC 0008), and a signal table whose rows form
+a tiling is dense over the genome.
 
 ## Rationale and alternatives
 
@@ -358,11 +358,11 @@ null is a derived representation.
 **Tilings as a constraint, not a schema.** A table of uniform bins is an
 interval table whose rows satisfy a predicate, and cooler, bioframe
 `binnify` and deepTools all produce it as plain `chrom, start, end`. Naming
-the constraint lets RFC 0009 and RFC 0004 refer to it without a second schema
+the constraint lets RFC 0008 and RFC 0004 refer to it without a second schema
 or a `bins` type. The last tile is truncated rather than dropped (clodius
 bigWig tiles) or padded (multivec) because truncation is the only choice that
 keeps `end − start` equal to the number of bases a tile covers, which the
-`mean0` and `coverage_frac` statistics of RFC 0009 divide by. Row number as the
+`mean0` and `coverage_frac` statistics of RFC 0008 divide by. Row number as the
 tile's identity follows from the ordering rule, as it does for cooler's
 implicit bin id.
 

@@ -363,7 +363,7 @@ recorded anywhere.
 
 ## Prior art
 
-This RFC draws on the prior-art surveys for RFCs 0003–0009, which were checked
+This RFC draws on the prior-art surveys for RFCs 0003–0008, which were checked
 against source code and specifications on 2026-11-17. Each of those RFCs cites
 its own precedents in detail. The main precedents for the conventions
 themselves:

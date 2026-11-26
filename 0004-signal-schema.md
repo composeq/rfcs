@@ -16,16 +16,18 @@ Define four Arrow schemas for quantitative signal along a reference sequence,
 and the relations between them. **Interval form** (`chrom, start, end, value`,
 bedGraph semantics) is the canonical interchange form: it is what bigWig,
 bedGraph and wiggle files decode to, and what every source reader emits. An
-absent position means *no data*, which is distinct from an explicit zero. **Dense
-window form** holds one array of values per genomic window, one value per base,
-fixed-length or ragged, with null for no data and a declared fill that a
-consumer writes in at tensor hand-off. **Summary form**
-holds statistics over intervals, one column per statistic named by it, and
-**dense summary form** holds them per slice of a window, as arrays; the two are
-the first pair with a statistic in place of a value. It defines no
+absent position means *no data*, which is distinct from an explicit zero.
+**Summary form** holds statistics over intervals, one column per statistic
+named by it; the two are a value and a statistic per cell of one flat
+raster. The **dense window form** and **dense summary form** are the same
+two tables imploded, one row per window with its cells' values or
+statistics as lists, fixed-length or ragged, with null for no data and a
+declared fill that a consumer writes in at tensor hand-off; the cells'
+coordinates ride along as lists, or are dropped when the row recovers
+them (one per base, or equal slices), which is what a tensor loader sees. It defines no
 statistics of its own: the UCSC zoom-level aggregate, the two means and the
-merge identity that makes a summary an aggregate state are RFC 0009's, and a
-summary table names what RFC 0009 defines. All the complexity of
+merge identity that makes a summary an aggregate state are RFC 0008's, and a
+summary table names what RFC 0008 defines. All the complexity of
 summarization lives outside the dense form, which has none. The contract is
 the Arrow stream; storage is out of scope.
 
@@ -67,19 +69,24 @@ as "0001 rule *n*".
 
 This RFC specifies four schemas, **Signal 0.1**, in two pairs:
 
-| Schema | `composeq:schema` | One row per |
-| --- | --- | --- |
-| Interval form | `signal/0.1` | run of constant value |
-| Dense window form | `signal-dense/0.1` | genomic window, one value per base |
-| Summary form | `signal-summary/0.1` | summarized interval, one statistic per column |
-| Dense summary form | `signal-summary-dense/0.1` | genomic window, one statistic per slice |
+| Schema | `composeq:schema` | Layout | One row per |
+| --- | --- | --- | --- |
+| Interval form | `signal/0.1` | flat | run of constant value |
+| Dense window form | `signal-dense/0.1` | nested | genomic window, a list of its cells' values |
+| Summary form | `signal-summary/0.1` | flat | summarized interval, one statistic per column |
+| Dense summary form | `signal-summary-dense/0.1` | nested | genomic window, a list per statistic |
 
-Each pair is a sparse form over intervals and a dense form over windows, and
-the second pair is the first with a statistic in place of a value. The
-interval form is canonical: a producer that reads bigWig, bedGraph or wiggle
+Each pair is a **flat** layout, one row per cell, and a **nested** layout,
+one row per window (a *zone*, RFC 0008 rule 5) whose cells are imploded
+into lists; the second pair is the first with a statistic in place of a
+value. The two layouts are the same data: a nested table is the flat one
+grouped by window, and by strand when there is one, in cell order, with the
+cells' `start` and `end` imploded into `starts` and `ends` or omitted when
+the row recovers them (rules 9 and 16), and an engine converts either way
+with a group-by and an explode. The interval form is canonical: a producer that reads bigWig, bedGraph or wiggle
 MUST be able to emit it, and the other forms are defined by their relation
-to it. The dense and summary forms are outputs of kernels (slicing and
-rasterization, RFCs 0008 and 0009) as well as of readers (bigWig zoom levels).
+to it. The dense and summary forms are outputs of kernels (rasterization and
+slicing, RFCs 0008 and 0009) as well as of readers (bigWig zoom levels).
 Those kernels, and how summaries are computed from intervals, are out of scope
 except where this RFC states an identity that a conformance test checks.
 
@@ -152,13 +159,21 @@ metadata follows rule 16.
 
 | Column   | Logical type | Nullable | Meaning |
 | -------- | ------------ | -------- | ------- |
+| `zone_id` | integer     | no       | optional: the window's row index in the caller's zone table (rule 12) |
 | `chrom`  | string       | no       | reference sequence |
 | `start`  | integer      | no       | first base of the window |
 | `end`    | integer      | no       | one past the last base |
-| `values` | list of signal value, one per base | no (elements: yes) | the value at each base of `[start, end)` |
+| `starts`, `ends` | list of integer | no | optional: the cells, when they are not the bases (rule 9) |
+| `values` | list of signal value, one per cell | no (elements: yes) | the value over each cell of the window |
 
-9. **Shape.** `values` holds exactly `end − start` elements, one per base,
-    and `T` is one of the physical types in rule 2. It has one of two shapes:
+9. **Shape.** `values` holds one element per cell of the window, in genomic
+    order (RFC 0009 reverses a `-` window and says so in its echoed
+    `strand`). The cells are the bases, exactly `end − start` elements,
+    unless the row carries `starts` and `ends`: lists of the same length as
+    `values` holding the cells' coordinates in order, non-overlapping and
+    inside `[start, end)`, which a producer MUST emit when the cells are not
+    the bases and MAY omit when they are. `T` is one of the physical types
+    in rule 2. `values` has one of two shapes:
     - **Fixed:** `FixedSizeList<T>[L]`, when every row has the same length
       *L*.
     - **Ragged:** `LargeList<T>`, when rows differ in length.
@@ -168,13 +183,17 @@ metadata follows rule 16.
     lengths allow. A producer that answers windows of differing length MUST
     use the ragged shape or report an error; it MUST NOT clip or pad windows
     to make them agree (rule 11 pads only outside the contig). The fixed
-    shape is the one meant for tensor hand-off (RFC 0008); the ragged shape
-    hands off as one flat values buffer plus offsets. This form is base
-    resolution only; a window whose elements summarize more than one base is
-    the dense summary form (rule 16).
+    shape is the one meant for tensor hand-off (RFC 0009); the ragged shape
+    hands off as one flat values buffer plus offsets. An element is a value,
+    constant over its cell as an interval row's value is over its run; a
+    window whose elements summarize their cells is the dense summary form
+    (rule 16).
 
-10. **Elements.** Element *i* is the value at base `start + i`: the value of
-    the interval row that covers the base, or null if no row covers it.
+10. **Elements.** Element *i* is the value over cell *i*: at base
+    resolution, the value at base `start + i`, the value of the interval row
+    that covers the base, or null if no row covers it; over a wider cell,
+    the value of the one interval row that covers the whole cell (RFC 0008's
+    `value` statistic), null when none does, and never a summary of several.
     - A null element means no data, and nothing else (0001 rule 10). A zero
       element means a value of 0. A NaN element means a value of NaN.
     - `values` is a column meant for tensor hand-off, so 0001 rule 12 applies:
@@ -195,14 +214,19 @@ metadata follows rule 16.
     length would then disagree with `end − start`.
 
 12. **Window identity.** `(chrom, start, end)` is the window as requested or
-    tiled, not clipped. How a producer that answers a list of query regions
-    identifies each output row (RFC 0008 echoes the query columns in query
-    order) is RFC 0008's to define, not this schema's.
+    tiled, not clipped. Windows may repeat, so the locus is not a key; a
+    `zone_id` column, when present, is the window's 0-based row index in the
+    caller's zone table (RFC 0008 rule 9), the key by which a consumer
+    joins the zone's other columns back and the one column that tells two
+    equal windows apart. How else a producer that answers a list of query
+    regions identifies each output row (RFC 0009 echoes the query columns in
+    query order) is RFC 0009's to define, not this schema's.
 
 ### Summary form
 
 | Column     | Logical type | Nullable | Meaning |
 | ---------- | ------------ | -------- | ------- |
+| `zone_id`  | integer      | no       | optional: the row index of the summarized interval in the caller's zone table (rule 12) |
 | `chrom`    | string       | no       | reference sequence |
 | `start`    | integer      | no       | first base summarized |
 | `end`      | integer      | no       | one past the last |
@@ -211,17 +235,17 @@ metadata follows rule 16.
 13. **Statistic columns.** A summary table has the locus columns and one or
     more **statistic columns**. A statistic column's name names the statistic
     it holds, and that name is the only thing a consumer has: it MUST be
-    unambiguous about what was computed, over what, and divided by what. A
-    bare `mean` is not a name, because a mean over covered bases and a mean
-    over all bases of the extent are different numbers with different uses.
+    unambiguous about what was computed, over what, and divided by what.
+    `mean` alone would be ambiguous, because a mean over covered bases and a
+    mean over all bases of the extent are different numbers with different
+    uses; RFC 0008 gives the two their names, `mean` and `mean0`.
     This RFC defines no statistics. Which statistics exist, how they are
     defined, which are sufficient for others and which combine across
-    extents are the kernel's concern: RFC 0009 defines the UCSC summary
-    (`bases_covered, min, max, sum, sum_squares, nan_count`), the per-base
-    `first` and `last`, the `uncovered` parameter behind the two means `mean`
-    and `mean0`, and the merge identity that makes a summary an aggregate
-    state.
-    A producer that emits a statistic RFC 0009 defines MUST use its name and
+    extents are the kernel's concern: RFC 0008 defines the UCSC summary
+    (`bases_covered, min, max, sum, sum_squares, nan_count`) and the merge
+    identity that makes a summary an aggregate state, and it names the
+    common derived statistics, `mean` and `mean0` among them. A producer
+    that emits a statistic RFC 0008 defines or names MUST use its name and
     definition. A producer MAY emit a statistic no RFC defines, under a name
     that does not collide with one that is, and SHOULD document it out of
     band (0001 rule 16).
@@ -235,9 +259,9 @@ metadata follows rule 16.
 
 15. **Mapping from bigWig zoom levels.** A zoom record `(chromId, start, end,
     validCount, minVal, maxVal, sumData, sumSquares)` maps to one row of the
-    summary form whose statistic columns are the UCSC summary as RFC 0009
+    summary form whose statistic columns are the UCSC summary as RFC 0008
     defines it: `bases_covered = validCount`, `min`, `max`, `sum`,
-    `sum_squares`, the sums widened to `Float64` as RFC 0009 defines them,
+    `sum_squares`, the sums widened to `Float64` as RFC 0008 defines them,
     because the file stores them as 32-bit floats and the widening is part
     of the statistic, not of the source value, and `nan_count` null, because
     a zoom record does not say how many of its bases were NaN. Rows are
@@ -255,24 +279,34 @@ metadata follows rule 16.
 
 | Column     | Logical type | Nullable | Meaning |
 | ---------- | ------------ | -------- | ------- |
+| `zone_id`  | integer      | no       | optional: the window's row index in the caller's zone table (rule 12) |
 | `chrom`    | string       | no       | reference sequence |
 | `start`    | integer      | no       | first base of the window |
 | `end`      | integer      | no       | one past the last base |
-| *statistic* … | list of signal value | no (elements: yes) | one element per slice of the window, one column per statistic |
+| `starts`, `ends` | list of integer | no | optional: the cells, when they are not equal slices (rule 16) |
+| *statistic* … | list of signal value | no (elements: yes) | one element per cell of the window, one column per statistic |
 
 16. **Slices.** The dense summary form is to the summary form what the dense
     window form is to the interval form: one row per window, each statistic
-    column holding a list under rules 9–11, every statistic column of a row
-    having the same length *L*. The elements partition `[start, end)` into
-    *L* consecutive slices of equal width, element *i* holding the statistic
-    (rule 13) over slice *i*, null where the statistic is undefined on no
-    data (rule 14). *L* is the producer's choice per row, so fixed-width
-    binning (*L* follows the window) and rescaling windows to a common *L*
-    (deepTools' `scale-regions`; the width follows the window) are the same
-    form; what the width was is a fact about the producer (0001 rule 16), and
-    element *i*'s extent is `start + i·(end − start)/L` to
-    `start + (i+1)·(end − start)/L` from the row alone. The name `values` is
-    reserved for the dense window form; this form MUST NOT use it.
+    column holding a list under rules 9–11, every list of a row having the
+    same length *L*, element *i* holding the statistic (rule 13) over cell
+    *i*, null where the statistic is undefined on no data (rule 14). Without
+    `starts` and `ends`, the cells are *L* consecutive slices of
+    `[start, end)` of nearly equal width: cell *i* runs from
+    `start + floor(i·(end − start)/L)` to
+    `start + floor((i+1)·(end − start)/L)`, UCSC's arithmetic (RFC 0008
+    rule 5, `bins = n`), so that no edge is fractional and widths differ by
+    at most one base; a producer MAY omit the lists only then. *L* MAY
+    exceed the window's length, in which case some cells are zero-width and
+    hold the statistic of the base at their start (RFC 0008 rule 5), a zoom
+    past the raster's resolution. *L* is the
+    producer's choice per row, so fixed-width binning whose width divides
+    the window and rescaling windows to a common *L* (deepTools'
+    `scale-regions`) are the same form, and what the width was is a fact
+    about the producer (0001 rule 16). Cells the row cannot recover, a width
+    with a remainder, a disjoin, explicit edges, are carried in `starts` and
+    `ends`. The name `values` is reserved for the dense window form; this
+    form MUST NOT use it.
 
 ### Multi-track
 
@@ -290,7 +324,7 @@ metadata follows rule 16.
       single-track table without its locus columns; or **column-major**, one
       struct per value or statistic column whose fields are the tracks. The
       two hold the same leaf arrays and convert without copying; for the
-      dense window form, whose only column is `values`, they differ only in
+      dense window form, whose only data column is `values`, they differ only in
       whether `values` or the track name is the outer struct. This
       is the natural layout for the dense forms, whose rows are windows, and
       for a summary of several tracks over the same regions.
@@ -313,7 +347,8 @@ metadata follows rule 16.
     Scope table; the four names distinguish the forms, and there is no
     separate key for the form. The only metadata key this RFC defines is
     `composeq:fill_oob` (rule 11), defined here on the terms of 0001 rule 16. `composeq:base` and `composeq:fill` are used as RFC 0001 defines them. Everything else a consumer needs is in the data
-    (0001 rule 16): the slice extents in `start`, `end` and *L* (rule 16),
+    (0001 rule 16): the cells in `starts` and `ends`, or in `start`, `end`
+    and *L* (rules 9 and 16), the window's key in `zone_id` (rule 12),
     the statistic in the column name or struct (rule 13), track names in the
     `track` column or struct field names (rule 18). Track descriptions,
     zoom-level provenance and whether a source's runs are disjoint are out of
@@ -343,25 +378,25 @@ physical type lets `UNION` work after a cast, while a consumer that cares can
 still read the physical type. `Int16` (polars-bio) is excluded for now because
 it overflows at 32,767× depth, which deep amplicon panels reach.
 
-**Dense form at base resolution only; bins belong to the summary form.** An
-earlier draft let the dense window form hold bins of any width, naming the
-column by its statistic when the width exceeded one base. That rule was a
-schema boundary written as a naming rule: at one base an element is a value,
-and at any wider bin it is a statistic, with its own questions of which
-statistic, what an empty bin holds, and how `mean` differs from `mean0`. None
-of those arise at base resolution. Keeping the dense form to one value per
-base, with the length fixed by `end − start`, leaves it with nothing to
-decide beyond shape, null and out of bounds, and makes it the same whether
-windows are fixed-length or ragged. Binned windows are summaries packed into a
-window, so they are the dense summary form (rule 16), which is to the summary
-form what the dense window form is to the interval form. The two forms then differ only in naming:
-`values` for a base's value, a statistic's name for a slice's summary, and a
-summary table may carry several statistics of the same slices where a dense
-table has one thing to say per base. The slice width is not part of either:
-a row's elements partition its own extent, so windows of different lengths
-rescaled to a common length (deepTools' `scale-regions`) and windows binned at
-a fixed width are the same layout, and what the width was is a fact about the
-producer.
+**The nested forms are the flat forms imploded.** An earlier draft let the
+dense window form hold bins of any width, naming the column by its statistic
+when the width exceeded one base; a later one kept it to base resolution and
+sent every wider bin to the summary form. Both were drawing one line by a
+proxy, width, when the line is content: an element is a *value* when it is
+the value over its whole cell, as an interval row's is over its run, and a
+*statistic* when it summarizes the cell, whatever the width. Seen as the
+flat table grouped by window, a nested row is nothing new: the interval form
+imploded gives the dense window form, the summary form imploded gives the
+dense summary form, and the cells' coordinates implode with them into
+`starts` and `ends`. Those lists are dropped when the row recovers them,
+one cell per base or *L* equal slices, which is why a tensor loader sees a
+`values` list and nothing else, and carried otherwise, which is why a
+disjoin within each gene or a digest's fragments can be nested too. The
+slice width is part of neither form: windows of different lengths rescaled
+to a common *L* (deepTools' `scale-regions`) and windows binned at a width
+that divides them are the same rows, and what the width was is a fact about
+the producer. The arithmetic for equal slices is UCSC's, with floors, so
+that it round-trips to the flat table's integer cells.
 
 **Null, not NaN, for no data in dense form, filled by the consumer.** Tensor
 loaders use NaN or 0, but either collides with a real value: bigWig can store
@@ -400,13 +435,13 @@ identity, and named the derived `mean`, `mean0`, `std` and `coverage`. All of
 that is true and useful, and none of it is a property of the stream. A
 consumer reads a statistic column correctly knowing only that its name names a
 statistic over the row's extent; which statistics exist and how they relate
-is a kernel's concern, and RFC 0009 already defines the same aggregate for
+is a kernel's concern, and RFC 0008 already defines the same aggregate for
 rasterization and needs the merge identity for pyramids. Keeping one owner
 avoids two definitions drifting apart. What stays here is the one requirement
 the stream needs: a statistic's name is the consumer's only handle, so it
 must say what was divided by what. The cost is that two producers may name
 the same statistic differently where no RFC defines it; the schema is not the
-place to standardize aggregation vocabularies, and 0009 is.
+place to standardize aggregation vocabularies, and 0008 is.
 
 **Column-major and track-major both allowed.** A summary has two things to
 group by, tracks and statistics, where the dense form has one. This is the
@@ -480,7 +515,7 @@ precedents, by form:
 
 What this RFC does differently: null rather than NaN or 0 for no data, a
 declared fill the consumer applies, out-of-bounds as a distinct fill, a required name for
-the two means and the merge identity named here but defined in RFC 0009.
+the two means and the merge identity named here but defined in RFC 0008.
 
 ## Migration
 
@@ -508,7 +543,7 @@ the two means and the merge identity named here but defined in RFC 0009.
   - `depth()` pileup: rename `contig`/`pos_start`/`pos_end`/`coverage` to
     `chrom`/`start`/`end`/`value`, and widen `Int16` to `Int32` or `Int64`.
 - **pybbi, pybigtools:** not Arrow producers; unaffected, except that any Arrow
-  export they add should use RFC 0009's names for summary statistics.
+  export they add should use RFC 0008's names for summary statistics.
 - **Existing Parquet files** written by either Arrow producer are interval
   form already, up to physical types that 0001 rules 6–7 treat as equivalent.
   They lack the metadata keys and cannot be labeled after the fact.
@@ -541,12 +576,18 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
   the contig end; the last *L*/2 elements are null, `composeq:fill_oob` names
   their fill, and `end` exceeds the contig length.
 - **Dense summary form:** 10-base slices with columns `mean` and `mean0` (as
-  RFC 0009 defines them) over a slice half covered at value 2: `mean` 2.0,
+  RFC 0008 defines them) over a slice half covered at value 2: `mean` 2.0,
   `mean0` 1.0; an all-uncovered slice gives null under `mean` and 0 under
   `mean0`; the slice extent follows from `start`, `end` and *L* alone.
+- **Cells recovered or carried:** a window `[0,25)` with *L* = 4 has cells
+  `[0,6) [6,12) [12,18) [18,25)` from the row alone; the same window cut at
+  width 10 carries `starts = [0,10,20]` and `ends = [10,20,25]`.
+- **Implode and explode:** a flat summary table over a zone table, grouped
+  by `zone_id` in cell order, equals the dense summary table of the same
+  query, and that table exploded equals the flat one.
 - **Zoom row mapping:** a bigWig zoom record maps to a row named by RFC
-  0009's UCSC summary, sums widened to `Float64`; the merge identity itself
-  is RFC 0009's to test.
+  0008's UCSC summary, sums widened to `Float64`; the merge identity itself
+  is RFC 0008's to test.
 - **Multi-track long:** two bedGraphs with different breakpoints combined with
   a dictionary `track` column, with no metadata beyond RFC 0001's keys.
 - **Multi-track dense:** the same two tracks as a struct of two `values`
@@ -590,7 +631,7 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
    stream (source, units, description), and in what shape (rule 18).
 
 5. **Statistic names.** Rule 13 requires an unambiguous name and defers
-   definitions to RFC 0009. Should this RFC list the names RFC 0009 defines,
+   definitions to RFC 0008. Should this RFC list the names RFC 0008 defines,
    so a reader of a summary table has them without the cross-reference?
 
 7. **Out of bounds depends on the contig length.** Rule 11 lets a consumer
@@ -620,7 +661,7 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
 - **Float16 payloads** as a derived representation for ML targets
   (Basenji/Enformer); DuckDB cannot import them, so they are not a schema type.
 - **Strand-aware signal** (a `strand` column per 0001 rule 8 for stranded
-  bigWig pairs), and reverse-complementing dense windows in RFC 0008.
+  bigWig pairs), and reverse-complementing dense windows in RFC 0009.
 - **Run-end encoding.** Arrow's `RunEndEncoded` layout, Bioconductor's
   `Rle` with ends instead of lengths, would make a per-base table
   `(chrom, pos, value)` or a tiled interval table as compact as the interval
@@ -634,8 +675,9 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
   accept it.
 - **Pyramids** as a table of summary rows keyed by `bin_size`, modeled on
   `.mcool` and multivec resolutions, built by repeated application of RFC
-  0009's merge identity.
-- **Pileup and coverage kernels** that produce the interval form from
-  alignments (RFC 0009), with explicit counting rules.
+  0008's merge identity.
+- **Pileup and coverage** as the interval form from alignments: RFC 0008
+  piles up the intervals once chosen, and which of a read's bases count is
+  the caller's derivation, not yet ruled anywhere.
 - **Signal written back** to bigWig through bigtools, which writes bedGraph
   sections and `Float32`, so integer values must be cast and precision noted.

@@ -17,8 +17,8 @@ accepted.
 | [0005](0005-variant-schema.md) | Arrow schema for variant calls (VCF/BCF) | Schema | Draft |
 | [0006](0006-alignment-schema.md) | Arrow schema for sequence alignments (SAM/BAM/CRAM) | Schema | Draft |
 | [0007](0007-feature-annotation-schema.md) | Arrow schema for feature annotations (GFF3/GTF) | Schema | Draft |
-| [0008](0008-slicing.md) | Slicing sequence and signal at many intervals | Kernel semantics | Draft |
-| [0009](0009-rasterization.md) | Rasterizing intervals onto positions and bins | Kernel semantics | Draft |
+| [0008](0008-rasterization.md) | Rasterization and resampling: aggregating intervals, or re-binning a raster, over grids laid on zones (the contigs or a table), flat or nested | Kernel semantics | Draft |
+| [0009](0009-slicing.md) | Slicing: subsetting a raster (sequence or signal) at many intervals, with no aggregation | Kernel semantics | Draft |
 
 Every RFC in the series is a Draft that has been through one review pass
 (2026-11-18). Each schema RFC opens with the essential type it describes and

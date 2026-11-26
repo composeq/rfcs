@@ -1,5 +1,5 @@
 ---
-rfc: 8
+rfc: 9
 authors: [Nezar Abdennur]
 status: Draft
 type: Kernel semantics
@@ -8,25 +8,30 @@ discussion: null
 supersedes: null
 ---
 
-# RFC 0008: Slicing sequence and signal at many intervals
+# RFC 0009: Slicing rasters at many intervals
 
 ## Summary
 
-Define one operation, **slice**: given a table of query intervals
-(`chrom, start, end[, strand]`) and a source, return one row per query, in
-query order, carrying the query's own columns plus the piece of the source that
-the query covers. For a sequence source (RFC 0002 records) the slice is a window
-of ASCII bytes, `FixedSizeList<UInt8>[L]` when every query has length `L` and
-`LargeList<UInt8>` otherwise. For a signal source the slice is RFC 0004's dense
-window form, a `FixedSizeList<T>[L]` of the track's values in the source's
-type, one track per struct field when there are several. A `-` strand
-query returns the reverse complement of sequence and the position-reversed
-signal. The caller has to say what happens when a query leaves its contig
-(`error`, `pad`, `drop` or `clip`); truncation the caller did not ask for is
-forbidden. The operation does
-nothing else: one-hot encoding of the result and centering of the queries are
-transforms on the output and the input, recorded under Future possibilities.
-This RFC fulfills the "Slicing" future possibility of RFC 0002.
+Define **slicing**: subsetting a raster at a table of *windows*. A raster
+is a table in which every base has at most one value: a sequence (RFC 0002
+records, one byte per base), a signal (RFC 0004, in any of its forms, with
+disjoint runs), or the output of rasterization (RFC 0008). Given a table of
+query intervals (`chrom, start, end[, strand]`) and a raster, return one
+row per query, in query order, carrying the query's own columns plus the
+window's bases, as a list with one element per base: ASCII bytes for a
+sequence, RFC 0004's dense window form in the source's type for a signal,
+one track per struct field when there are several. Nothing is aggregated
+and no value is computed: a FASTA is already a raster in nested form, a
+bigWig is one in flat form, and a slice only selects. The caller chooses
+the list's shape: `FixedSizeList[L]` with the length given, `LargeList`
+otherwise. A `-` strand query returns the reverse complement of sequence
+and the position-reversed signal. The caller has to say what happens when a
+query leaves its contig (`error`, `pad`, `drop` or `clip`); truncation the
+caller did not ask for is forbidden. The operation does nothing else: a
+matrix or a metagene over windows is rasterization (RFC 0008), and one-hot
+encoding of the result and centering of the queries are transforms on the
+output and the input, recorded under Future possibilities. This RFC
+fulfills the "Slicing" future possibility of RFC 0002.
 
 ## Motivation
 
@@ -73,12 +78,14 @@ RFC 2119 / RFC 8174.
 
 ### Scope
 
-This RFC specifies an operation: its inputs, its semantics and the Arrow schema
-of its output. It does not specify how a source is stored or indexed (plain
-FASTA with `.fai`, BGZF with `.gzi`, 2bit, bigWig, an in-memory table), nor an
-API surface. Rasterization (aggregating intervals onto positions or bins) is
-RFC 0009. Binned summaries of signal over a window are out of scope here (see
-Future possibilities).
+This RFC specifies slicing: its inputs, its semantics and the Arrow
+schema of its output. It does not specify how a source is stored or indexed
+(plain FASTA with `.fai`, BGZF with `.gzi`, 2bit, bigWig, an in-memory
+table), nor an API surface. It does not aggregate: a slice holds the value
+each base already has, and anything computed per cell over windows, a
+binned matrix, a metagene, per-base depth of a BED, is rasterization (RFC
+0008), whose output is then a raster this RFC slices. A table that is not a
+raster, a BED or a bedGraph with overlapping rows, is rasterized first.
 
 ### Inputs
 
@@ -96,13 +103,20 @@ Future possibilities).
      unknown orientation can only be the reference-orientation slice, and an
      error would make a table unusable for a few `?` rows.
 
-2. **Source.** One of:
+2. **Source.** A **raster**: a table in which every base of a contig has
+   at most one value per track, and per strand of a strand pair (rule 13),
+   together with a contig list with lengths (a side channel such as
+   `chrom_sizes`, RFC 0001 rule 16, or the file's own header). One of:
    - a **sequence source**: a table in RFC 0002's Sequence schema, where
      `name` is the contig name a query's `chrom` refers to and `sequence`'s
-     length is the contig length; or
-   - a **signal source**: a table or file in RFC 0004's signal schema, with
-     one or more tracks, and a contig list with lengths (a side channel such
-     as `chrom_sizes`, RFC 0001 rule 16, or the file's own header).
+     length is the contig length, one byte per base; or
+   - a **signal source**: a table or file in any of RFC 0004's forms, flat
+     or nested, with one or more tracks, whose rows do not overlap within a
+     track; a run or a cell may be wider than a base, and a base no row
+     covers has no data. RFC 0008's output in either layout is one. A
+     producer MUST reject a source whose rows overlap (RFC 0004 rule 5
+     promises nothing for text bedGraph) rather than choose among them; the
+     caller resolves it with RFC 0008's `disjoin` and an aggregate.
 
    A `chrom` that names no contig of the source is an error under every
    out-of-bounds policy.
@@ -133,30 +147,37 @@ Future possibilities).
    and first, in the query table's column order, including columns this RFC
    does not define. Position columns keep the query's `composeq:base` labels.
    The echo, not a name or a region string, is how a consumer links a row to
-   its query; because queries may repeat, no echoed column is a key.
+   its query; because queries may repeat, no echoed column is a key. A
+   producer MAY add `zone_id`, the query's 0-based row index (RFC 0008 rule 9), after the echo: it is a key where the echo is not, and it survives
+   `drop`.
 
 5. **Slice columns** follow the echoed columns. Their names are given in rules
    6 and 10 and MUST NOT collide with a query column; a producer MUST report
    an error if the query table already has a column with one of those names.
 
 6. **Sequence slice.** The column is named `sequence`.
-   - When every query (after `drop`) has the same length `L`, the type is
-     `FixedSizeList<UInt8>[L]`. `L` MAY be 0.
-   - Otherwise the type is `LargeList<UInt8>` (the **ragged form**). A
-     producer MAY be asked for the ragged form even when lengths agree.
+   - The caller chooses its shape. With a **length** `L` given, the type is
+     `FixedSizeList<UInt8>[L]` (the **fixed form**; `L` MAY be 0) and a
+     query whose slice would not have `L` elements is an error. Without
+     one, the type is `LargeList<UInt8>` (the **ragged form**) and no query
+     can fail on its length. A producer MAY take `L` from the first kept
+     query when the caller asks for the fixed form without a length.
    - Elements are the bytes of `sequence` from the source, as stored:
      case, IUPAC codes and the characters `*`, `-` and `.` are kept (RFC 0002
      rule 4). The column and its elements MUST NOT be null.
    - A `-` strand query returns the reverse complement (rule 8).
    - Under `pad`, padding is applied in reference coordinates, before any
      reverse complement (rule 9). Under `clip`, the slice is the in-contig
-     part of the query, reverse complemented as a whole.
+     part of the query, reverse complemented as a whole; a clipped slice
+     that no longer has `L` elements is an error under a given `L`.
 
-7. **Which batch a query lands in** is the producer's choice, as in RFC 0002
-   rule 9. A `FixedSizeList` column MUST have the same `L` in every batch of
-   one stream, so a producer that discovers mixed lengths after the first
-   batch MUST either have chosen the ragged form up front or report an error.
-   Producers SHOULD inspect the whole query table before emitting the schema.
+7. **Elements and batches.** Every element is one base's value as the
+   source holds it: the slice is lossless and selects, never computes. The
+   slice column has one type across the stream, which is why its shape is
+   the caller's choice (rules 6 and 10) and not inferred from the data; how
+   rows are divided into batches is the producer's choice and carries no
+   meaning (RFC 0002 rule 8 ends a batch early at the offset limit, and
+   that is the only constraint).
 
 ### Strand
 
@@ -178,17 +199,20 @@ Future possibilities).
 
 ### Signal slice
 
-10. **Columns.** For a signal source the slice is RFC 0004's dense window
-    form: a column `values` of type `FixedSizeList<T>[L]`, one value per base
-    of the query window, where `T` is the source column's type (RFC 0004
-    rule 2): a slice keeps the source's type and does not widen or cast it.
-    Several tracks use RFC 0004 rule 17's struct layout, since they share the
-    window: column-major, one struct column `values` whose fields are the
-    tracks, or track-major, one struct column per track whose single field is
-    `values`. This RFC adds nothing to that form beyond
-    rules 11–13. When the query windows differ in length the slice is RFC
-    0004's ragged shape, `LargeList<T>` (its rule 9), chosen under the same
-    conditions as the ragged sequence form in rule 6.
+10. **Columns.** For a signal source the slice is a column `values`:
+    `FixedSizeList<T>[L]` with a length given and `LargeList<T>` without, as
+    rule 6 chooses for sequence, one element per base of the window holding
+    the value of the run or cell that covers the base (RFC 0004 rule 10), so
+    that a run wider than a base repeats its value along its bases and a
+    statistic column of a summary source (a zoom level) is read as it is,
+    never recomputed. `T` is the source column's type (RFC 0004 rule 2): a
+    slice keeps the source's type and does not widen or cast it. Every track
+    of the source is sliced, named as RFC 0004 names it; a caller who wants
+    fewer projects the source first. Several tracks use RFC 0004 rule 17's
+    struct layout, since they share the window: column-major, one struct
+    column `values` whose fields are the tracks, or track-major, one struct
+    column per track whose single field is `values`. This RFC adds nothing
+    to that form beyond rules 11–13.
 
 11. **No data and out of bounds.** A position inside the contig with no value
     in the source is null (RFC 0001 rule 12); a position outside the contig,
@@ -252,9 +276,10 @@ Future possibilities).
 **Echoing the query instead of a query index.** An integer `query_index`
 column is smaller and is what a join needs. But the echoed columns are what a
 consumer needs for everything else (where is this window, which strand, which
-label from the BED), and they survive `drop` without a join. Both can coexist;
-an optional `query_index` is not needed (rule 11). oxbow's current `name` =
-region string fails for duplicate queries, which training sets often contain.
+label from the BED), and they survive `drop` without a join. Both can
+coexist, and rule 4 allows `zone_id` as the join key and nothing more.
+oxbow's current `name` = region string fails for duplicate queries, which
+training sets often contain.
 
 **A required policy, not a default.** No single out-of-bounds behavior is used
 by more than a third of the tools surveyed, so any default would surprise most
@@ -269,6 +294,33 @@ did not ask for, the silent kind that breaks a fixed batch or shifts sequence
 against signal. A genome browser wants `clip`: a view that hangs off the end
 of a chromosome shows the bases that exist, which is also what `samtools
 faidx` and pysam do.
+
+**The caller chooses the shape.** An earlier draft had the producer infer
+the fixed form whenever the lengths happened to agree, and told it to
+inspect the whole query table first so that the stream's one schema would
+come out right. That made the operation two-pass by construction and left no
+fixed form at all for a query stream, which is the tensor path's own case.
+With the length a parameter every path is one pass: a fixed request fails
+loudly on a window of another length, which is what a training loader
+wants, and a ragged request never fails. Ragged is the default because it is
+the choice that cannot fail; the fixed form is a contract and is asked for.
+
+**Slicing selects; rasterization aggregates.** An earlier draft made
+slicing the nested layout of rasterization, with a cell width and RFC
+0008's aggregates, so that a BED could be sliced into per-base depth and
+deepTools' matrix was a slice at a coarser width. The two kept tangling:
+what a window's edge inside a cell meant, whether a zoom level's cells were
+re-aggregated to the window, which grids a nested row could recover. The
+line that holds is that a raster already gives every base one value, and a
+slice restricts that function to windows and lays it out; it never computes
+a value. A FASTA is a raster in nested form, one row per contig and one
+byte per base; a bigWig is one in flat form; the layout of the source does
+not matter, since RFC 0004 makes the two the same data. Anything per cell
+over windows is RFC 0008's nested layout over a zone table, and a BED is
+sliced by rasterizing it to the contigs first, under `count` at one base
+per cell, which an implementation fuses into one pass but the two RFCs do
+not. What the two operations share, the window echoed or keyed by
+`zone_id`, the dense forms, the fills, is RFC 0004's.
 
 **`N` as the sequence pad.** It is what pyfaidx (`default_seq`), GenVarLoader
 and Selene use, it is the only base that encodes to all-zero in the one-hot,
@@ -438,6 +490,17 @@ the sequence source and, where it applies, the signal source. It covers:
   plain columns, each column is reversed in place.
 - **Duplicate queries:** the same interval three times gives three identical
   rows with identical echoed columns.
+- **A length given:** queries of that length return the fixed form; one of
+  another length is an error; the same queries without a length return the
+  ragged form.
+- **A coarse source:** a summary source with 10-base cells sliced at a
+  window of 15 bases returns 15 elements, each cell's statistic repeated
+  over its bases in the statistic's type; nothing is recomputed.
+- **Slice of a rasterization:** RFC 0008's output over the contigs under
+  `count` at `bin_size = 1`, sliced at a `+` window, equals RFC 0008's
+  nested layout over that window at `bin_size = 1`.
+- **Overlapping rows:** a bedGraph whose runs overlap is rejected under
+  every policy.
 - **Mixed lengths:** two queries of different length give `LargeList<UInt8>`;
   equal lengths give `FixedSizeList<UInt8>[L]`.
 - **Zero-length query:** `start == end` gives an empty slice and no error.
@@ -501,10 +564,6 @@ the sequence source and, where it applies, the signal source. It covers:
   where the source byte was lowercase) alongside `one_hot`, so that
   soft-masking survives into the tensor path without changing the ACGT
   alphabet.
-- **Binned signal windows.** A window summarized into `bins` cells with the
-  UCSC summary of RFC 0009 (`bases_covered, min, max, sum, sum_squares,
-  nan_count`), so that `mean` and `mean0` are both derivable. This is pybbi's
-  `bins=` and pybigtools' `summary=`, and belongs with RFC 0009.
 - **Jitter.** Random shifts within `±j` of each window, as in GenVarLoader
   and bpnet-lite, as a query transformation that precedes the slice.
 - **2-bit packed sequence.** tangermeme's `PackedSequence` (four bases per
