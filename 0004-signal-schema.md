@@ -20,35 +20,33 @@ one or several independent signal tracks covering one or more independent zones.
 There are two layouts.
 
 **Run form** (`chrom, start, end, value`) is the canonical interchange layout.
-It is a run-length representation of the single-nucleotide raster, i.e. there
-are no overlaps between run intervals of a single track. A gap or missing
-position is interpreted as having *no data*, which is distinct from an explicit
-zero. Gap intervals may be included by using null values, or excluded from the
-stream. Multiple tracks can be represented in a stream using an additional
-identifier column. Independent signal tracks covering different zones can also
-be represented in a stream by using a join column to a zone table.
+It is a run-length representation of the single-nucleotide raster: the runs of a
+single track do not overlap. A gap or missing position is interpreted as having
+*no data*, which is distinct from an explicit zero. Gap intervals may be
+included by using null values, or excluded from the stream. Multiple tracks can
+be represented in a stream using an additional identifier column. Independent
+signal tracks covering different zones can also be represented in a stream by
+using a join column to a zone table.
 
 **Zone form** (zone, `values`) is the form more suitable for array-oriented
 applications. Each zone is divided into "cells", and a values list holds one
 element per cell. In a dense row the cells cover the zone, and a gap is a cell
 with a null value; a sparse row may leave gaps out. Commonly, cells represent
 single nucleotides, bins of a fixed width, or a zone divided into a fixed number
-of equal or nearly-equal sized bins, so the bin edges are implicit and can be
+of bins of nearly equal width, so the bin edges are implicit and can be
 reconstructed. A `bin_size` column gives cells of a fixed width with a shorter
 last cell, and `block_starts` gives any other cells of a dense row. A sparse row
-may leave gaps out, as run form does, and gives its cells as `starts` and `ends`
-or as `block_starts` and `block_sizes`.
+gives its cells as `starts` and `ends` or as `block_starts` and `block_sizes`.
 
 A signal track's values may be measurements, statistics derived from a
-collection of intervals, or a finer raster resampled onto a coarser grid (RFC
-0008).
+collection of intervals, or a finer raster resampled onto a coarser grid.
 
 ## Motivation
 
 Genomic signal feeds genome browsers, coverage pipelines and nearly every
-sequence-to-function model. Projects disagree on basic representations, what an
-uncovered base means (NaN, 0, or NA), so the same file gives different
-calculation results on different engines. They disagree on coordinate and value
+sequence-to-function model. Projects disagree on basic representations. They
+disagree on what an uncovered base means (NaN, 0 or NA), so the same file gives
+different results on different engines. They disagree on coordinate and value
 types. Every machine-learning loader turns windows into dense arrays with its
 own fill policy. And the UCSC zoom-level summary is shared by every bigWig
 library under different names, with nothing saying how two summaries combine.
@@ -90,9 +88,9 @@ in (ii) a **tidy** layout, with a single value column and a `track` column
 naming each row's track. A table in zone form can hold several tracks only in
 the **wide** layout.
 
-Stranded tracks, which are simply pairs of tracks over the same zone interval
-associated with opposite strands, can be distinguished using the `strand` column
-in **tidy** form or by distinct value column names in **wide** form.
+Stranded tracks, which are pairs of tracks over the same zone associated with
+opposite strands, can be distinguished using the `strand` column in **tidy**
+form or by distinct value column names in **wide** form.
 
 ### Run form
 
@@ -111,26 +109,26 @@ Each row corresponds to a run interval of a single value per track.
 1. **Zones.** A table holds runs of one or more zones, with one or more tracks
    defined on each. Zones are independent: runs of different zones MAY overlap.
    A producer SHOULD emit sufficient information about each zone to decode its
-   extent, given contig lengths (0001 rule 17). A producer MUST emit `chrom`,
-   since it is also a locus column for each run interval. If zone extents are
-   not indicated, each unique contig in the table is considered a zone. If zones
-   are more precise than whole contigs, it MUST also emit either:
+   extent, given contig lengths (RFC 0001 rule 17). A producer MUST emit
+   `chrom`, since it is also a locus column for each run interval. If zone
+   extents are not indicated, each unique contig in the table is considered a
+   zone. If zones are more precise than whole contigs, it MUST also emit either:
 
    - (i) a join key to a companion zone table, `zone_id`.
-   - (ii) the zone's start and end, (`zone_start`, `zone_end`) prefixed to avoid
-     clashing with run coordinates, and optionally the zone's `strand` or other
-     attributes.
+   - (ii) the zone's start and end as `zone_start` and `zone_end`, prefixed to
+     avoid clashing with the run's coordinates, and optionally the zone's
+     `strand` or other attributes.
 
-2. **Columns.** Producers MUST emit `start` and `end` under these names (0001
-   rule 1) and MAY add attribute columns of any type. A table with one track or
-   in tidy layout SHOULD name its value column `value`. Consumers MUST look
-   columns up by name.
+2. **Columns.** Producers MUST emit `start` and `end` under these names (RFC
+   0001 rule 1) and MAY add attribute columns of any type. A table with one
+   track or in tidy layout SHOULD name its value column `value`. Consumers MUST
+   look columns up by name.
 
 3. **Runs.** Within one track and one zone, runs MUST NOT overlap. A producer
-   that reads a source whose runs overlap MUST report an error (0001 rule 11).
-   Runs need not be maximal: two adjacent runs with the same value are allowed,
-   and a producer SHOULD NOT merge or split runs given by a source. Runs are
-   usually, but do not need to be, sorted by coordinate.
+   that reads a source whose runs overlap MUST report an error (RFC 0001 rule
+   11). Runs need not be maximal: two adjacent runs with the same value are
+   allowed, and a producer SHOULD NOT merge or split runs given by a source.
+   Runs are usually, but do not need to be, sorted by coordinate.
 
 4. **Values.** The logical type **signal value** is a number, with the physical
    types `Float32`, `Float64`, `Int32` and `Int64`. Consumers MUST accept all
@@ -171,14 +169,14 @@ Each row corresponds to a zone and the tracks that cover it.
 07. **Zones.** Each row holds one zone, with one or more tracks defined on it.
     Zones are independent: the zones of different rows MAY overlap. A producer
     SHOULD emit sufficient information about each zone to decode its extent,
-    given contig lengths (0001 rule 17). A producer MUST emit `chrom`, the
+    given contig lengths (RFC 0001 rule 17). A producer MUST emit `chrom`, the
     contig of the row's zone. If zone extents are not indicated, each row's zone
     is its whole contig. If zones are more precise than whole contigs, it MUST
     also emit either:
 
     - (i) a join key to a companion zone table, `zone_id`.
-    - (ii) the zone's start and end, (`start`, `end`) and optionally the zone's
-      `strand` or other zone attributes.
+    - (ii) the zone's start and end as `start` and `end`, and optionally the
+      zone's `strand` or other zone attributes.
 
 08. **Cells.** The list fields of a row, its cell coordinates and its value
     columns, have the same length *L*. Their elements MUST be in genomic order,
@@ -220,7 +218,7 @@ Each row corresponds to a zone and the tracks that cover it.
 09. **Values.** Element *i* of a values list is the track's value over cell *i*:
     the value of the run that covers the whole cell, or null when no run covers
     it. A producer SHOULD set `composeq:fill` on each list field to indicate how
-    to fill nulls at tensor hand-off (0001 rule 12).
+    to fill nulls at tensor hand-off (RFC 0001 rule 12).
 
 10. **Shape.** A list column SHOULD be `FixedSizeList<T>[L]` when every row has
     the same *L*, and `List<T>` or `LargeList<T>` otherwise. A producer that
@@ -230,7 +228,7 @@ Each row corresponds to a zone and the tracks that cover it.
 
 11. **Out of bounds.** A zone MAY extend past the ends of its contig. Elements
     for cells entirely or partly outside `[0, length)` are null, and the field
-    metadata key `composeq:fill_oob`, which this RFC defines on the terms of
+    metadata key `composeq:fill_oob`, which this RFC defines on the terms of RFC
     0001 rule 16, says what an out-of-bounds null stands for at tensor hand-off.
     A consumer tells the two apart from the zone's `start` and `end` and the
     contig length. A producer MAY refuse an out-of-bounds zone with an error; it
@@ -243,7 +241,7 @@ Each row corresponds to a zone and the tracks that cover it.
 13. **Multiple tracks.** A table in zone form MAY hold several tracks, using the
     **wide** layout, with one value column per track, as in rule 6.
 
-14. **Tensor handoff.** A `FixedSizeList<T>[L]` column with *N* rows can be
+14. **Tensor hand-off.** A `FixedSizeList<T>[L]` column with *N* rows can be
     handed to a tensor library without copying: its child values buffer is a
     contiguous `(N, L)` array of `T`. A consumer MUST take the child through the
     array's offset (`flatten()` in pyarrow), not the raw child, because a sliced
@@ -251,10 +249,13 @@ Each row corresponds to a zone and the tracks that cover it.
     rules 9 and 11 into the null slots, in place when it owns the buffer, and
     then drops the validity bitmap (RFC 0001 rule 12).
 
-    In pyarrow, dropping the bitmap is:
-    `pa.Array.from_buffers(child.type, len(child), [None, values], offset=child.offset)`
-    which reuses the values buffer. The result exports through DLPack without a
-    copy.
+    In pyarrow, the bitmap is dropped by rebuilding the child over its own
+    values buffer, and the result exports through DLPack without a copy:
+
+    ```python
+    pa.Array.from_buffers(child.type, len(child), [None, values],
+                          offset=child.offset)
+    ```
 
 ### Metadata
 
@@ -286,7 +287,7 @@ Each row corresponds to a zone and the tracks that cover it.
     records through with their own extents and MUST NOT re-bin them; records
     with `validCount = 0` are absent from the file and MUST NOT be invented. The
     level a table came from and its reduction size are facts about the source
-    (0001 rule 16).
+    (RFC 0001 rule 16).
 
 ## Rationale and alternatives
 
@@ -415,8 +416,8 @@ precedents, by form:
   window function separately instead of storing a mergeable state.
 - **Bin tables.** Cooler's `bins` with implicit row id and `chrom_offset` index;
   multivec's per-chrom `(n_bins, tracks)` arrays; pbzarr's concatenated
-  `position` dimension. These are uniform tilings (RFC 0003, Tilings) with a
-  value column beside them.
+  `position` dimension. These are uniform tilings (RFC 0003, Terms) with a value
+  column beside them.
 - **Run-length.** S4Vectors `Rle`, pyrle, bionumpy's `RunLengthArray`, mosdepth
   per-base output, cooler's suggestion of RLE for `chrom`. None uses Arrow
   `RunEndEncoded`.
@@ -443,7 +444,7 @@ statistics left to RFC 0008.
   forward pass tolerates; then the tensor annotation should have stayed
   normative, with its axis-order rules.
 - **A fixedStep row form is wanted** by a consumer that needs the section
-  structure (for example an exact bigWig rewrite), and intervals lose it.
+  structure (for example an exact bigWig rewrite), and run form loses it.
 
 ## Unresolved questions
 
@@ -455,7 +456,7 @@ statistics left to RFC 0008.
    under rule 3?
 
 3. **Out-of-band track facts.** What a producer exposes beside a multi-track
-   stream (source, units, description), and in what shape (0001 rule 16).
+   stream (source, units, description), and in what shape (RFC 0001 rule 16).
 
 4. **Statistic names.** RFC 0008 names its statistics but leaves column names to
    the API (its rule 10). Should a value column that holds an RFC 0008 statistic
@@ -464,11 +465,11 @@ statistics left to RFC 0008.
 
 5. **Out of bounds depends on the contig length.** Rule 11 lets a consumer tell
    an out-of-bounds null from a no-data null only by comparing the window to the
-   contig length, which the stream does not carry (0001 rule 17). A fact needed
-   to read values belongs in the data. Options: carry the contig length, or the
-   number of out-of-bounds elements at each end, as a column of zone form; or
-   accept that the two kinds of null merge for a consumer without the length and
-   say so. Deferred.
+   contig length, which the stream does not carry (RFC 0001 rule 17). A fact
+   needed to read values belongs in the data. Options: carry the contig length,
+   or the number of out-of-bounds elements at each end, as a column of zone
+   form; or accept that the two kinds of null merge for a consumer without the
+   length and say so. Deferred.
 
 ## Conformance
 

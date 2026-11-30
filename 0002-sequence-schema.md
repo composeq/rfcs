@@ -17,9 +17,9 @@ A minimal, shared Arrow schema, **Sequence 0.1**, for a sequence record: a
 per-base `quality_scores` as Phred integers. The contract is the Arrow stream;
 how the data is stored is out of scope.
 
-The schema describes what a FASTA record, a FASTQ read, a 2bit entry and an
-SRA spot have in common, and it does not depend on any of them. Mappings of
-FASTA and FASTQ formats to this schema are described.
+The schema describes what a FASTA record, a FASTQ read, a 2bit entry and an SRA
+spot have in common, and it does not depend on any of them. Mappings of FASTA
+and FASTQ formats to this schema are described.
 
 ## Motivation
 
@@ -47,12 +47,11 @@ Any source of sequence records MAY produce this schema: FASTA and FASTQ text,
 UCSC 2bit, SRA, and FASTQ stored in a compressed codec (DRAGEN ORA, Spring) once
 decoded. `name` identifies the record within its source; when the records are
 the contigs of a reference, it is the contig name that a `chrom` column refers
-to (RFC 0001 rule 1). `description` is
-optional free text about the record, and is null when the source has none.
-`sequence` keeps the source's characters and case, `quality_scores` holds one
-Phred score per base, and `description` and `quality_scores` are null where the
-source has no equivalent (a 2bit file has no descriptions, and restores
-lowercase from its mask blocks).
+to (RFC 0001 rule 1). `description` is optional free text about the record, and
+is null when the source has none. `sequence` keeps the source's characters and
+case, `quality_scores` holds one Phred score per base, and `description` and
+`quality_scores` are null where the source has no equivalent (a 2bit file has no
+descriptions, and restores lowercase from its mask blocks).
 
 This RFC also provides the mapping from FASTA and FASTQ.
 
@@ -188,8 +187,8 @@ Reinterpreting a string array as binary costs nothing, while going the other way
 needs a validation pass, so storing strings and viewing them as binary when
 needed is the cheaper default.
 
-**Phred integers, not the Phred+33 string, for `quality_scores`.** The string
-is how FASTQ writes qualities and what most readers store today. But its meaning
+**Phred integers, not the Phred+33 string, for `quality_scores`.** The string is
+how FASTQ writes qualities and what most readers store today. But its meaning
 depends on an encoding that can only be guessed (Phred+33, Phred+64 or Solexa),
 it needs decoding before any arithmetic, and it cannot hold scores above 93.
 Integers have one meaning and hand over to a tensor without a copy. The producer
@@ -201,14 +200,14 @@ opaque bytes; `List<UInt8>` says what the data is.
 guarantee equal lengths on every row, but then FASTA and FASTQ tables could not
 be combined without breaking the schema. Mixed inputs are common (long reads
 arrive as both), and the alignment schema needs a nullable quality column
-anyway, because SAM allows `QUAL` to be `*`. RFC 0001 rule 10 keeps null
-narrow, and FASTA output leaves the column out by default.
+anyway, because SAM allows `QUAL` to be `*`. RFC 0001 rule 10 keeps null narrow,
+and FASTA output leaves the column out by default.
 
-**Descriptive names.** SAM's `seq` and `qual` would match the alignment
-reader, but the FASTA and FASTQ readers already use `name` and `sequence`, and
-SAM's abbreviations are obscure elsewhere. The alignment schema should reuse
-these names for the same fields. `quality` alone could mean a read-level score
-or VCF's `QUAL`; `quality_scores` says there is one score per base.
+**Descriptive names.** SAM's `seq` and `qual` would match the alignment reader,
+but the FASTA and FASTQ readers already use `name` and `sequence`, and SAM's
+abbreviations are obscure elsewhere. The alignment schema should reuse these
+names for the same fields. `quality` alone could mean a read-level score or
+VCF's `QUAL`; `quality_scores` says there is one score per base.
 
 **Logical types, not one physical type.** Requiring, say, `LargeUtf8` everywhere
 would make schemas byte-identical, but Polars and DataFusion work natively with
@@ -331,10 +330,10 @@ prior art for slicing, not for this schema.
 - The alignment schema ends up with different names for the same fields (SAM's
   `qname`, `seq` and `qual`), so the same reads get different column names
   depending on whether they came from FASTQ or unaligned BAM.
-- Null `quality_scores` get filled with a default downstream, so that FASTA reads
-  look like Phred 0, or producers start using null for qualities they could not
-  parse. Either would mean the nullable column costs more than combining FASTA
-  and FASTQ tables is worth.
+- Null `quality_scores` get filled with a default downstream, so that FASTA
+  reads look like Phred 0, or producers start using null for qualities they
+  could not parse. Either would mean the nullable column costs more than
+  combining FASTA and FASTQ tables is worth.
 - Most consumers turn `quality_scores` back into Phred+33 strings, for example
   to write FASTQ, or the cost of storing nested lists dominates in practice. In
   that case the string should have stayed canonical.
@@ -373,10 +372,10 @@ test whole-file reads only, not region queries (see Scope). They will cover:
 ## Future possibilities
 
 - **Slicing.** Extracting the sequence covered by each interval of a table is
-  now specified by RFC 0008: a sequence table is a raster with byte values, and
-  a slice is resampling under `value` onto a one-base grid (its rule 11), with
-  out-of-bounds handling in its rule 9 and reverse complement in its rule 12.
-  It is outside this RFC because it is an operation, not a schema.
+  now specified by RFC 0008: a sequence table is a raster with character values,
+  and a slice is resampling under `value` onto a one-base grid (its rule 11),
+  with out-of-bounds handling in its rule 9 and reverse complement in its rule
+  12\. It is outside this RFC because it is an operation, not a schema.
 
 - **Content digests.** FASTA, FASTQ and 2bit do not store digests, so this RFC
   defines none. Per-sequence digests are kernels for the Execution workstream.
@@ -398,7 +397,7 @@ test whole-file reads only, not region queries (see Scope). They will cover:
   variant schemas.
 
 - **Facts about the source.** Three facts worth exposing through the side
-  channel (0001 rule 16), since the table does not show them:
+  channel (RFC 0001 rule 16), since the table does not show them:
 
   - the source format (FASTA, FASTQ, 2bit, a decoded FASTQ codec). It matters: a
     table read from 2bit can only contain `ACGTN` in either case;
@@ -444,5 +443,5 @@ test whole-file reads only, not region queries (see Scope). They will cover:
   original line width (typically 60–80) is lost. A FASTA written back out from a
   table may use a different width. It then differs byte for byte from the input,
   which invalidates an existing `.fai` index and changes the file's checksum.
-  The width could be kept in metadata if this turns out to matter. Content-based
-  digests such as GA4GH refget are unaffected.
+  The width could be exposed through the side channel if this turns out to
+  matter. Content-based digests such as GA4GH refget are unaffected.

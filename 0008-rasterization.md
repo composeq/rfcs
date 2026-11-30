@@ -10,28 +10,6 @@ supersedes: [9]
 
 # RFC 0008: Rasterization and resampling
 
-## Motivation
-
-Turning intervals into signal, summarizing signal over regions, and reading
-windows of sequence and signal are among the most common operations in
-genomics, and tools implement them differently. "Binned
-coverage" is a count of overlapping reads in deepTools, a mean depth in mosdepth
-and a sum in `samtools bedcov`, values that differ by about read length over bin
-size. "Mean" divides by the covered bases in some tools and by all bases in
-others. A window that runs off a contig is truncated, padded, dropped or
-rejected depending on the tool, and strand is ignored or handled in
-incompatible ways, so the same BED and FASTA give tensors that differ in width,
-orientation or alignment.
-
-Two problems hide here. The first is how a record becomes intervals: whether a
-deletion is covered, where a read's 5′ end is, whether a mate pair counts once.
-These are choices about what substructure each record contributes to a raster operation.
-This RFC does not rule on this problem: records can be broken up into contributing
-intervals as an upstream operation.
-
-The second problem is how intervals, once chosen, are aggregated over a chosen grid, and how windows are
-read from the result. No engine has a specification for that.
-
 ## Summary
 
 **Rasterization** summarizes a table of intervals, called *members*, over the
@@ -74,6 +52,28 @@ cell, which extracts sequence or per-base signal at a table of windows. When the
 caller asks for it, **orientation** reads a zone on the `-` strand from 5′ to
 3′: its values come from the `-` track and are reversed, which for a sequence
 gives the reverse complement.
+
+## Motivation
+
+Turning intervals into signal, summarizing signal over regions, and reading
+windows of sequence and signal are among the most common operations in genomics,
+and tools implement them differently. "Binned coverage" is a count of
+overlapping reads in deepTools, a mean depth in mosdepth and a sum in
+`samtools bedcov`, values that differ by about read length over bin size. "Mean"
+divides by the covered bases in some tools and by all bases in others. A window
+that runs off a contig is truncated, padded, dropped or rejected depending on
+the tool, and strand is ignored or handled in incompatible ways, so the same BED
+and FASTA give tensors that differ in width, orientation or alignment.
+
+Two problems hide here. The first is how a record becomes intervals: whether a
+deletion is covered, where a read's 5′ end is, whether a mate pair counts once.
+These are choices about what substructure each record contributes to a raster
+operation. This RFC does not rule on them: records can be broken up into
+contributing intervals as an upstream operation.
+
+The second problem is how intervals, once chosen, are aggregated over a chosen
+grid, and how windows are read from the result. No engine has a specification
+for that.
 
 ## Specification
 
@@ -153,22 +153,21 @@ transform on the input before the operation.
 
 ### Aggregation and resampling
 
-Some informative examples are reducible to combinations of zones, grid
-structure, and aggregate:
+Common operations are combinations of zones, grid and aggregate (informative):
 
-| Case               | Zones              | Grid                   | Aggregate | Common Tools                                                                                        |
-| ------------------ | ------------------ | ---------------------- | --------- | --------------------------------------------------------------------------------------------------- |
-| coverage           | contigs            | `disjoin`              | `count`   | bedtools `genomecov -bg`, mosdepth per-base runs, pyranges `coverage_ranges`, GIQL self mode        |
-| binned signal      | contigs            | `bin_size`             | any       | cooler's bin table, bioframe `binnify`, deepTools' tiling, GIQL `bin :=`; RFC 0003's uniform tiling |
-| zonal statistics   | zone table         | `bins = 1`             | any       | bedtools `map`, bioframe `coverage`/`count_overlaps`, UCSC `bigWigAverageOverBed`, GIQL `grid :=`   |
-| matrix or metagene | zone table, nested | `bins = n`, `bin_size` | any       | deepTools `computeMatrix`                                                                           |
-| one cell per pixel | a region           | `bins = n`             | any       | UCSC `bigWigSummary`, kent's `bbiSummaryArrayFromFull`, pybigtools `values()`, pyBigWig `stats()`   |
-| per-base window    | zone table, nested | `bin_size = 1`         | `value`   | pyBigWig/pybigtools `values()`                                                                      |
+| Case               | Zones      | Grid                   | Aggregate | Common tools                                                                                        |
+| ------------------ | ---------- | ---------------------- | --------- | --------------------------------------------------------------------------------------------------- |
+| coverage           | contigs    | `disjoin`              | `count`   | bedtools `genomecov -bg`, mosdepth per-base runs, pyranges `coverage_ranges`, GIQL self mode        |
+| binned signal      | contigs    | `bin_size`             | any       | cooler's bin table, bioframe `binnify`, deepTools' tiling, GIQL `bin :=`; RFC 0003's uniform tiling |
+| zonal statistics   | zone table | `bins = 1`             | any       | bedtools `map`, bioframe `coverage`/`count_overlaps`, UCSC `bigWigAverageOverBed`, GIQL `grid :=`   |
+| matrix or metagene | zone table | `bins = n`, `bin_size` | any       | deepTools `computeMatrix`                                                                           |
+| one cell per pixel | a region   | `bins = n`             | any       | UCSC `bigWigSummary`, kent's `bbiSummaryArrayFromFull`, pybigtools `values()`, pyBigWig `stats()`   |
+| per-base window    | zone table | `bin_size = 1`         | `value`   | pyBigWig/pybigtools `values()`                                                                      |
 
 On a disjoin cell, every member covers the whole cell, so `count` is the depth
-at every base in the cell and `sum` is the summed value across members shared at
-every base. When a member covers only part of the cell `count` yields the number
-of overlapping members, but not the depth across the cell.
+at every base of the cell and `sum` is the sum of the members' values at every
+base. When a member covers only part of a cell, `count` is the number of
+overlapping members, not the depth.
 
 An overlap-weighted sum or count, Σ value × overlap length, equals a two-step
 result: the disjoin under `sum` (or `count`, for a weight of 1), then resampling
@@ -240,7 +239,7 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     grid refines the raster's runs and gaps. An implementation MUST report an
     error for a cell that contains the edge of a run in its interior, whether
     the other side is another run or a gap. `value` applies to values of any
-    type, including sequences, where the values are string characters. The other
+    type, including sequences, where the values are characters. The other
     statistics, and the rules for empty cells, NaN and types below, apply only
     to numeric values.
 
@@ -274,9 +273,9 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     - `sum_squares + sum_squares`
     - `min(min, min)`, `max(max, max)` (a null `min` or `max` is skipped)
 
-    **Derived statistics**. An implementation MAY offer derived statistics. The
+    **Derived statistics.** An implementation MAY offer derived statistics. The
     following examples are *algebraic* [1] aggregates: functions of the six base
-    statistics and the cell's width. Examples:
+    statistics and the cell's width.
 
     | Name            | Definition                                                                                                                                                                              | Type                |
     | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
@@ -292,7 +291,7 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     bounded intermediate, such as a median or a mode, is *holistic*: it cannot
     be computed from merged summaries.
 
-09. **Out of bounds zones.** A zone is **out of bounds** when `start < 0` or
+09. **Out-of-bounds zones.** A zone is **out of bounds** when `start < 0` or
     `end > length(chrom)`. When the zones come from a zone table, the caller
     MUST choose a policy for such zones:
 
@@ -353,13 +352,13 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     row of a `-` zone is computed from the `-` track in genomic order; then
     every list in the row, cell coordinates included, is reversed, a sequence
     slice is reversed by character, and the row's `reversed` column is set to
-    true (RFC 0004 rule 8). Element *i* of each list then describes the cell
-    *L − 1 − i* in genomic order. In a slice, element or character *i* of a `-`
-    row holds the value at base `end − 1 − i`, and for a sequence this is the
+    true (RFC 0004 rule 8). Element *i* of each list then describes the cell *L
+    − 1 − i* in genomic order. In a slice, element or character *i* of a `-` row
+    holds the value at base `end − 1 − i`, and for a sequence this is the
     reverse complement. Oriented output carries `reversed` on every row, false
-    for rows that were not reversed. A zone whose strand is
-    `?` or null is computed in genomic order from unstranded input. For stranded
-    input, such a zone is an error.
+    for rows that were not reversed. A zone whose strand is `?` or null is
+    computed in genomic order from unstranded input. For stranded input, such a
+    zone is an error.
 
     Values are not negated or otherwise changed. Orientation is applied after
     padding, so padding that lies past the contig's end in reference coordinates
@@ -374,9 +373,9 @@ already do, and none of it is agreed on in practice. Starting from intervals
 leaves those choices to the caller and pins down the part that every tool
 computes differently.
 
-**Zones, grids and aggregates instead of kinds of cell.** An earlier draft
-named kinds of cell (`self`, `fixed`, `regions`, `windows`). They were points in
-a smaller space: where a grid lives (the contigs or a zone table), how a zone is
+**Zones, grids and aggregates instead of kinds of cell.** An earlier draft named
+kinds of cell (`self`, `fixed`, `regions`, `windows`). They were points in a
+smaller space: where a grid lives (the contigs or a zone table), how a zone is
 cut (a disjoin, a width, a count, explicit edges), and what is computed per
 cell. Naming the axes admits combinations the names left out, such as a disjoin
 within each gene, and shows that zonal statistics are a zone table with one cell
@@ -392,9 +391,8 @@ caller chooses, by rasterizing first. Keeping the two families apart lets an API
 offer them as two functions with different input contracts.
 
 **`value` as a statistic.** The identity is what a raster supports and what a
-slice returns. Naming it as a statistic puts the difference between lossless
-and lossy output on the statistic, where it belongs, rather than on a kind of
-cell.
+slice returns. Naming it as a statistic puts the difference between lossless and
+lossy output on the statistic, where it belongs, rather than on a kind of cell.
 
 **Columns are named, never assumed.** Every tool that reduces a value takes the
 column as a parameter (bedtools `map -c`, pyranges `value_col`), because nothing
@@ -437,7 +435,7 @@ summing in `Float64` costs little. Integer depth is exact, and `Int16` is
 excluded because depth overflows it at mitochondrial, rDNA and amplicon loci.
 
 **Slicing is resampling.** An earlier draft defined slicing in a separate RFC
-0009. Once resampling had the identity statistic `value`, a slice of a signal
+0009\. Once resampling had the identity statistic `value`, a slice of a signal
 was resampling under `value` on a one-base grid, and the two RFCs described the
 same computation twice. Treating a sequence as a raster whose values are
 characters extends the same definition to FASTA. The out-of-bounds policy and
@@ -502,8 +500,8 @@ Checked against source code and specifications on 2026-11-17.
   `filter_flag=1796`, 1-based by default. The cautionary case for rule 8's
   types.
 - **pyranges `coverage_ranges`**: runs with zeros omitted, stranded by default
-  (here, `strand` named as a group column, rule 2),
-  `value_col` for weights; `to_bigwig` normalizes to RPM by default.
+  (here, `strand` named as a group column, rule 2), `value_col` for weights;
+  `to_bigwig` normalizes to RPM by default.
 - **GIQL #246 `RASTERIZE`**: self / `grid :=` / `bin :=` modes, `agg :=` with
   default `COUNT(*)` and reserved `overlap_length`, `COVERAGE(t)` sugar, and the
   finding that `GROUP BY`, sweep line and `DISJOIN` plans agree bit-for-bit on
@@ -558,8 +556,9 @@ possibilities.
 
 An implementation runs the fixtures below and compares its output with the
 expected tables. The `disjoin` and zonal cases are cross-checked against GIQL
-#246's `DISJOIN + GROUP BY` plan and against `bedtools genomecov` and `bedtools
-map`. Each fixture is a small BED, bedGraph or FASTA with contig lengths.
+#246's `DISJOIN + GROUP BY` plan and against `bedtools genomecov` and
+`bedtools map`. Each fixture is a small BED, bedGraph or FASTA with contig
+lengths.
 
 01. **Count versus depth versus means.** Two intervals of length 50 at `start`
     100 and 140 with `bin_size = 100`: bin `[100,200)` has `count = 2` and
@@ -604,12 +603,12 @@ map`. Each fixture is a small BED, bedGraph or FASTA with contig lengths.
     error.
 
 10. **By-count cells.** A zone `[0,25)` with `bins = 4`: edges at 0, 6, 12, 18
-    and 25 (widths 6, 6, 6, 7); nested, the list has four elements and a
+    and 25 (widths 6, 6, 6, 7); in zone form, the list has four elements and a
     consumer recovers the edges from the zone's extent and the length.
 
 11. **More cells than bases.** A zone `[10,13)` with `bins = 10` under `value`
     over a per-base signal gives the values of bases 10, 10, 10, 10, 11, 11, 11,
-    12, 12, 12; flat, the zero-width rows have `start == end`.
+    12, 12, 12; in run form, the zero-width rows have `start == end`.
 
 12. **Merging two cells.** A signal with runs `[0,50) = 2.0`, `[50,60) = NaN`
     and `[120,200) = 1.0`, resampled with `bin_size = 100` and with
@@ -640,8 +639,8 @@ map`. Each fixture is a small BED, bedGraph or FASTA with contig lengths.
 15. **Orientation with padding.** A sequence zone that overhangs the contig's
     end, with strand `-`, sliced under `pad` and oriented: the `N` padding
     appears at the start of the slice, and the remaining characters are the
-    reverse complement of the unoriented slice, and `reversed` is true. Without
-    a request to orient, the slice is in genomic order and has no `reversed`
+    reverse complement of the unoriented slice; `reversed` is true. Without a
+    request to orient, the slice is in genomic order and has no `reversed`
     column.
 
 16. **Complement table.** A `-` zone over a sequence `acgtRYKMBVDHSWN*-.U`,
@@ -650,9 +649,9 @@ map`. Each fixture is a small BED, bedGraph or FASTA with contig lengths.
 17. **Stranded and unstranded signal.** A stranded signal with `+` values 1, 2,
     3 and `-` values 7, 8, 9 over a 3-base zone. Oriented, a `+` zone gives 1,
     2, 3 with `reversed` false, and a `-` zone gives 9, 8, 7 with `reversed`
-    true. A zone with strand `?` is an error. The
-    `+` values alone, as an unstranded signal, give 3, 2, 1 for the `-` zone and
-    1, 2, 3 for the `?` zone.
+    true. A zone with strand `?` is an error. The `+` values alone, as an
+    unstranded signal, give 3, 2, 1 for the `-` zone and 1, 2, 3 for the `?`
+    zone.
 
 18. **Orienting binned output.** An unstranded signal resampled under `mean`
     onto a zone `[0,25)` with `bin_size = 10` gives three cells `[0,10)`,
@@ -709,8 +708,8 @@ map`. Each fixture is a small BED, bedGraph or FASTA with contig lengths.
   rendering pixel-exact across column boundaries. No browser draws signal that
   way today, so they are not defined here; an implementation can add them under
   these names without conflict.
-- **RunEndEncoded output.** An optional layout of run-form output once Polars and
-  pyarrow kernels support it.
+- **RunEndEncoded output.** An optional layout of run-form output once Polars
+  and pyarrow kernels support it.
 
 ## References
 

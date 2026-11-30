@@ -19,25 +19,25 @@ overlap or sort order of intervals or the types and structure of the attribute
 columns. Several other schemas are specializations of this one.
 
 This RFC also describes one convention for defining sub-interval structure using
-offsets as in the BED format (`block_starts`, `block_sizes`) and a schema
-mapping of common formats, including BED and bigBed formats.
+offsets as in the BED format (`block_starts`, `block_sizes`), and the mapping
+from BED and bigBed to the schema.
 
 ## Motivation
 
 Intervals are the most common genomic data: peaks, genes, regions of interest,
-the bins of a grid. A base schema is needed not only to accommodate the types of
-records found across various file formats, but to enable much greater
-expressibility than those formats allow. Standard operations also need an
-interval type to start from, whatever source the intervals came from.
+the bins of a grid. A base schema is needed not only to accommodate the records
+found across file formats, but also to express more than those formats allow.
+Standard operations also need an interval type to start from, whatever source
+the intervals came from.
 
-For data sourced from common file format sources, a canonical mapping to the
-schema allows projects to agree on columns. Currently, attribute fields have
-different names (UCSC's `thickStart` or `thick_start`) and different types
-(`item_rgb` as three bytes or a string; blocks as lists or comma-joined strings;
-`score` as an unsigned, signed, float or string column). The same data read from
-bigBed and from BED text comes out differently in the same library, and readers
-map autoSql to Arrow in different ways. A query written against one reader's
-output fails on another's.
+For data read from common file formats, a canonical mapping to the schema lets
+projects agree on columns. Currently, attribute fields have different names
+(UCSC's `thickStart` or `thick_start`) and different types (`item_rgb` as three
+bytes or a string; blocks as lists or comma-joined strings; `score` as an
+unsigned, signed, float or string column). The same data read from bigBed and
+from BED text comes out differently in the same library, and readers map autoSql
+to Arrow in different ways. A query written against one reader's output fails on
+another's.
 
 ## Specification
 
@@ -144,7 +144,6 @@ A2. **Standard columns.** BED's first twelve columns map to these columns of the
 type, under these names whatever the source calls them (UCSC's `chromStart` and
 `chromEnd`, autoSql's `reserved` and `chromStarts`):
 
-```
 | BED col | Column                        | Logical type   | Nullable | Mapping                                                                 |
 | ------- | ----------------------------- | -------------- | -------- | ----------------------------------------------------------------------- |
 | 1–3     | `chrom`, `start`, `end`       | (rule 1)       | no       | as written; the text is 0-based half-open                               |
@@ -156,34 +155,31 @@ type, under these names whatever the source calls them (UCSC's `chromStart` and
 | 10      | —                             |                |          | `blockCount` has no column; it is the length of `block_sizes`           |
 | 11, 12  | `block_sizes`, `block_starts` | list<integer>  | yes      | rule 4; rule A3                                                         |
 
-A producer emits the standard columns the source has (BED6 gives the first
-six) and MAY emit one the source lacks, as all null, when the caller asks.
-Physical types, here and for attributes: a string is `Utf8`, `LargeUtf8`,
-`Utf8View` or a `Dictionary` over one of those; an integer is `Int32` or
-`Int64`; a list is `List` or `LargeList`. Consumers MUST accept each,
-except `Utf8View`, which is optional (RFC 0001 rule 5).
-```
+A producer emits the standard columns the source has (BED6 gives the first six)
+and MAY emit one the source lacks, as all null, when the caller asks. Physical
+types, here and for attributes: a string is `Utf8`, `LargeUtf8`, `Utf8View` or a
+`Dictionary` over one of those; an integer is `Int32` or `Int64`; a list is
+`List` or `LargeList`. Consumers MUST accept each, except `Utf8View`, which is
+optional (RFC 0001 rule 5).
 
 A3. **Score, color and blocks.**
 
-```
-- `score`: producers SHOULD emit `Int64`. BEDv1 restricts the range to
-  0–1000, but a producer MUST NOT reject a value outside it, because files
-  in the wild do not respect it. A value that is not an integer is an error
-  unless the caller declared `score` with another type.
-- `item_rgb`: `FixedSizeList<UInt8, 3>` in the order red, green, blue. A
-  single `0` is black, `[0, 0, 0]`: BEDv1 defines it as identical to `0,0,0`
-  and as the value to write when the color is uninformative, so it is a
-  placeholder inside the field's domain and MUST be kept (RFC 0001 rule 10).
-  Any other single integer is a packed color, `r << 16 | g << 8 | b`, which
-  UCSC writes in bigBed's `reserved` field and accepts in text; a producer
-  MUST unpack it, and one above `0xFFFFFF` is an error. Any other value that
-  is not three integers in 0–255 is an error.
-- Blocks: `block_starts` are the offsets as written. A producer MUST report
-  an error when the two lists differ in length, when either differs from
-  `blockCount`, or when an element is empty; one trailing comma is allowed,
-  as BEDv1 permits. Producers SHOULD use `List<Int64>`.
-```
+- `score`: producers SHOULD emit `Int64`. BEDv1 restricts the range to 0–1000,
+  but a producer MUST NOT reject a value outside it, because files in the wild
+  do not respect it. A value that is not an integer is an error unless the
+  caller declared `score` with another type.
+- `item_rgb`: `FixedSizeList<UInt8, 3>` in the order red, green, blue. A single
+  `0` is black, `[0, 0, 0]`: BEDv1 defines it as identical to `0,0,0` and as the
+  value to write when the color is uninformative, so it is a placeholder inside
+  the field's domain and MUST be kept (RFC 0001 rule 10). Any other single
+  integer is a packed color, `r << 16 | g << 8 | b`, which UCSC writes in
+  bigBed's `reserved` field and accepts in text; a producer MUST unpack it, and
+  one above `0xFFFFFF` is an error. Any other value that is not three integers
+  in 0–255 is an error.
+- Blocks: `block_starts` are the offsets as written. A producer MUST report an
+  error when the two lists differ in length, when either differs from
+  `blockCount`, or when an element is empty; one trailing comma is allowed, as
+  BEDv1 permits. Producers SHOULD use `List<Int64>`.
 
 A4. **Custom fields.** Fields past the standard columns are attribute columns
 (rule 2) typed from an autoSql declaration (rule A6), a named set (rule A5), or
@@ -199,7 +195,6 @@ declarations. Each names the attribute columns, in source order, that follow the
 standard columns of its base (through `score` for a BED6 base, through the
 blocks for BED12), with the types of their autoSql definitions.
 
-```
 | Name         | Base  | Attribute columns                                                                              |
 | ------------ | ----- | ---------------------------------------------------------------------------------------------- |
 | `narrowPeak` | BED6  | `signal_value Float32`, `p_value Float32`, `q_value Float32`, `peak Int32` (an offset, rule 3) |
@@ -208,16 +203,14 @@ blocks for BED12), with the types of their autoSql definitions.
 | `bedGraph`   | BED3  | `value Float32`                                                                                |
 
 `p_value` and `q_value` are −log10 values. `-1` in `p_value`, `q_value` and
-`peak` is a community convention for "unused" and MUST be kept as `-1` (RFC
-0001 rule 10). A producer SHOULD also accept the plain forms `bed3` to
-`bed12`, `bedN+` (the standard columns plus `rest`) and `bedN+M` (`M`
-untyped string attributes named `field1` to `fieldM`, TBD).
-```
+`peak` is a community convention for "unused" and MUST be kept as `-1` (RFC 0001
+rule 10). A producer SHOULD also accept the plain forms `bed3` to `bed12`,
+`bedN+` (the standard columns plus `rest`) and `bedN+M` (`M` untyped string
+attributes named `field1` to `fieldM`, TBD).
 
 A6. **autoSql.** A producer that types attributes from autoSql MUST use this
 mapping:
 
-```
 | autoSql                     | Arrow                           |
 | --------------------------- | ------------------------------- |
 | `byte`, `ubyte`             | `Int8`, `UInt8`                 |
@@ -234,9 +227,8 @@ mapping:
 
 A name from autoSql keeps its spelling (RFC 0001 rule 14), except that the
 leading fields whose names are those of UCSC's `bedAsDef`, in order, are the
-standard columns of rule A2. `object`, `table` and `simple` composites are
-not supported; a producer MUST report an error for them (TBD).
-```
+standard columns of rule A2. `object`, `table` and `simple` composites are not
+supported; a producer MUST report an error for them (TBD).
 
 A7. **bigBed.** `chrom`, `start` and `end` come from the record's chromosome id
 and `u32` positions. Of the record's `rest` string, the first
@@ -448,11 +440,9 @@ handling. Fixtures (TBD, to be generated):
   columns without configuration.
 - **Writers.** A BED writer from this schema (`[0,0,0]` → `0`, null `name` →
   `.`, 1-based → 0-based) and a bigBed writer that derives an autoSql
-  declaration from the Arrow schema by inverting the rule 16 table.
+  declaration from the Arrow schema by inverting the rule A6 table.
 - **Decoded sentinels.** A derived representation that maps narrowPeak's `-1` to
   null, and that resolves `block_starts` to absolute positions.
-- **bedGraph** as the interval form of signal, in RFC 0004, which is this
-  schema's BED3 plus a `value` column.
 - **Track and browser lines**, autoSql declarations and UCSC `trackDb` metadata:
   the shape in which a producer exposes them out of band (RFC 0001 rule 16),
   once a later RFC settles how side channels are exposed.

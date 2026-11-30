@@ -39,7 +39,7 @@ locate a record, which coordinate convention its positions use, which Arrow
 types and data structures carry them, what null means, and how to hold fields
 that vary from source to source. Member projects show drift today: naming the
 reference sequence `rname`, `seqid` or `chrom` depending on the format, using
-different integer types for positions. defaulting to 0- or 1-based output.
+different integer types for positions, and defaulting to 0- or 1-based output.
 Several readers turn a value they cannot parse into null, which then reads as
 absent. SAM tags alone are represented six different ways. This RFC answers the
 shared questions once, so that each schema RFC can cite the answers.
@@ -82,8 +82,8 @@ parent.
    `mate_start`); the schema RFC names the prefix. A record that maps to several
    loci, none of them primary (a BEDPE row, a Hi-C contact), suffixes every
    locus column with a 1-based slot index (`chrom1`, `start1`, …, `chrom2`, …)
-   and uses no bare locus names; what the slots mean, whether they are ordered,
-   and how many there are is the schema RFC's to say. A record with a variable
+   and uses no bare locus names. The schema RFC says what the slots mean,
+   whether they are ordered, and how many there are. A record with a variable
    number of loci (a walk) is out of scope for this RFC (see Future
    possibilities).
 
@@ -193,8 +193,8 @@ parent.
     column** that gathers undeclared fields from the same locations in the
     source. A remainder column MUST hold only fields that no declared column
     holds. The remainder column is never null: its value is an empty container
-    when nothing remains for a given record. Its name and shape is set by the
-    schema RFC. It should mirror the layout of the variable columns it
+    when nothing remains for a given record. Its name and shape are set by the
+    schema RFC. It SHOULD mirror the layout of the variable columns it
     complements (top-level or nested).
 
 ### Names
