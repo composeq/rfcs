@@ -140,9 +140,13 @@ transform on the input before the operation.
      `start + floor(i × (end − start) / n)`. Widths differ by at most one base,
      and no edge is fractional. A zone shorter than `n` bases has zero-width
      cells (rule 6). An empty zone has `n` empty cells.
-   - *Explicit edges*: breakpoints strictly inside the zone, in order. The cells
-     run from the zone's start to the first breakpoint, between consecutive
-     breakpoints, and from the last breakpoint to the zone's end.
+   - *Explicit edges*: an increasing list of positions `e0 < e1 < … < en`,
+     with `n ≥ 1`. The cells are `[e_i, e_{i+1})`, and the zone is
+     `[e0, en)`. A zone table row MAY give its edges in place of its `start`
+     and `end`; when it gives both, `start` MUST equal `e0` and `end` MUST
+     equal `en`. Edges that are not strictly increasing are an error. Under
+     `clip` (rule 9), the first and last edges move to the contig's bounds and
+     interior edges outside the contig are dropped.
 
 6. **Membership.** A member `[s, e)` belongs to a cell `[a, b)` when
    `max(s, a) < min(e, b)`. Its **overlap length** is `min(e, b) − max(s, a)`. A
@@ -308,10 +312,12 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     zone form. Each aggregate is a value column. This RFC does not otherwise
     specify any rules regarding output column naming and structure.
 
-    A producer MAY leave empty cells (rule 8) out of run-form output. A reader
-    treats a missing run as a gap with no data (RFC 0004 rule 5). For example,
-    for `count`, this means a region with no members reads as a gap, even though
-    its count is 0. A producer that omits empty cells of `count`,
+    A producer MAY leave empty cells (rule 8) out of its output, in either form.
+    In zone form, a row with cells left out is sparse, and gives its cells as
+    `starts` and `ends` or as `block_starts` and `block_sizes` (RFC 0004 rule
+    8). A reader treats a missing run or cell as a gap with no data (RFC 0004
+    rules 5 and 12). For example, for `count`, this means a region with no
+    members reads as a gap, even though its count is 0. A producer that omits empty cells of `count`,
     `bases_covered` or `sum` SHOULD set `composeq:fill` to 0 (RFC 0001 rule 12),
     so that a consumer that fills gaps writes 0 there. Otherwise, a caller who
     needs the distinction between 0 and no data can request all cells.
@@ -669,6 +675,12 @@ lengths.
 20. **Value columns are named.** A run-form signal with tracks `a` and `b`,
     resampled with only `a` named, gives statistics of `a` alone. Resampling
     with no value column named is an error.
+
+21. **Explicit edges.** A zone row with edges `[100, 130, 160, 200]` and no
+    `start` or `end` has the zone `[100,200)` and the cells `[100,130)`,
+    `[130,160)` and `[160,200)`. The same row with `start = 100` and
+    `end = 200` gives the same cells; with `end = 210` it is an error, and so
+    is the edge list `[100, 160, 130, 200]`.
 
 ## Future possibilities
 
