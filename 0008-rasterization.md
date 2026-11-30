@@ -462,19 +462,26 @@ required the members to carry a column named `value`, which was RFC 0004's
 single-track convention leaking into every input, and a default of `value` when
 such a column exists would have hidden a parameter in a column name and made a
 signal and a BED behave differently for no stated reason. The caller names it,
-as the caller names the out-of-bounds policy (rule 9). A raster is the one input
-that needs no name, because RFC 0004 already says which of its columns are
-tracks, and resampling applies to all of them, as slicing does.
+as the caller names the out-of-bounds policy (rule 9). A raster's value columns
+are named the same way (rule 8): a column's type does not say whether it is a
+track, and a signal table may carry attributes beside its tracks.
+
+**Groups named by the caller.** Several tools split by strand whenever a
+`strand` column is present (pyranges by default), and others never do. Either
+default hides a choice in the presence of a column. Strand is also one case of
+a wider need: a track, a sample or a cell barcode splits a table the same way.
+So the caller names the group columns (rule 2), and nothing is split unless it
+asks.
 
 **Column names are not this RFC's.** An earlier draft named a pileup's summed
 weight `value` and every other aggregated column by its aggregate, so that a
-one-statistic output was an RFC 0004 interval table by construction. That tied
+one-statistic output was an RFC 0004 run-form table by construction. That tied
 the operation to one schema's column name, which RFC 0004 may itself relax, and
 it ruled out ergonomic choices an API might reasonably make: keeping the input
 column's name, qualifying it with the statistic, or returning one struct per
 column with a field per statistic. What a consumer needs is that a column's
-meaning be readable from its name or its struct field, which is RFC 0004 rule
-13's requirement for tables that claim its schema and otherwise the API's.
+meaning be readable from its name or its struct field, and that is the API's to
+provide (RFC 0004, Unresolved questions).
 
 **Drop counts are the API's to surface, not the stream's.** Rule 3 drops members
 on contigs the caller did not name, and a caller should be able to learn how
@@ -489,7 +496,7 @@ clip and every tiling engine needs them, for every query, and none of that work
 is done per batch: an engine takes the lengths once from the index, the header
 or the genome it serves. Putting them in a window's metadata would repeat a fact
 the engine already holds and would not survive the first operation that drops
-metadata (RFC 0001, Rationale).
+metadata (RFC 0001 rules 16 and 17).
 
 **`mean` and `mean0` both named.** The notes found the same word meaning two
 things in seven tools. Naming both after UCSC `bigWigAverageOverBed`, the one
@@ -509,7 +516,12 @@ Excluding NaN from the numeric statistics while counting it (`nan_count`) is
 datashader's semantics (`count()` counts glyphs, `count(col)` counts non-NaN
 values, `sum`/`min`/`max`/`mean` skip NaN), GIS resampling's `skipna`, and
 HiGlass hitile's `nan_count`; the explicit count is what keeps the summary
-mergeable.
+mergeable. For the same reason, a cell whose values are all NaN takes the merge
+identities, 0 for the sums and null for `min` and `max`, rather than NaN, which
+would poison any cell it is merged with. Member `sum` is not merged, so it keeps
+NaN for a cell whose members are all NaN: the disjoin raster then records those
+bases as measured but not a number, and resampling counts them in
+`nan_count`.
 
 **Float64 accumulation, integer counts allowed.** Summing many `Float32` values
 drifts; summing in `Float64` and narrowing once does not, at negligible cost.
@@ -542,7 +554,7 @@ contig length.
 
 **Orientation reads the zone's own strand.** An earlier draft defined
 orientation as three steps on a `-` row: reverse every list, complement a
-sequence, and swap the two columns of each strand pair. Giving every raster a
+sequence, and swap the two columns of each strand pair. Giving every input a
 `+` track and a `-` track makes these one rule. A `-` zone reads the `-` track
 from 5′ to 3′. For an unstranded signal that track is the same as the `+` track,
 for a stranded signal it is the `-` strand's data, and for a sequence it is the
@@ -550,6 +562,8 @@ Crick strand, the complement of the Watson strand. Reverse complementing is then
 not a special case, and sequence and signal stay aligned, because both are read
 the same way. Orientation happens only when the caller names the attribute that
 holds the strand, for the same reason that grouping by strand does (rule 2).
+An oriented row says so in its `reversed` column (RFC 0004 rule 8), so a reader
+of the output does not need to know what the caller asked for.
 
 Padding is placed before orientation because a window is a span of reference
 coordinates and the strand only decides how it is read out. Selene's ordering is
@@ -595,7 +609,8 @@ Checked against source code and specifications on 2026-11-17.
 - **polars-bio `depth`**: runs `contig, pos_start, pos_end, coverage(Int16)`,
   `filter_flag=1796`, 1-based by default. The cautionary case for rule 8's
   types.
-- **pyranges `coverage_ranges`**: runs with zeros omitted, stranded by default,
+- **pyranges `coverage_ranges`**: runs with zeros omitted, stranded by default
+  (here, `strand` named as a group column, rule 2),
   `value_col` for weights; `to_bigwig` normalizes to RPM by default.
 - **GIQL #246 `RASTERIZE`**: self / `grid :=` / `bin :=` modes, `agg :=` with
   default `COUNT(*)` and reserved `overlap_length`, `COVERAGE(t)` sugar, and the
@@ -646,7 +661,7 @@ Checked against source code and specifications on 2026-11-17.
   required input (rule 3).
 - **oxbow.** Its bigWig zoom records already are rule 8's six base statistics
   over a `bin_size` grid, field for field.
-- **deepTools `computeMatrix`.** Is the nested layout over its BED as the zone
+- **deepTools `computeMatrix`.** Is zone form over its BED as the zone
   table under `count`, with `bin_size` = its `--binSize` in `reference-point`
   mode (the point and the flanks are a transform on the zone table) and
   `bins = n` in `scale-regions` mode; `--skipZeros` is a consumer's filter on
@@ -814,9 +829,10 @@ possibilities.
 - **Pyramids.** Resampling the six merging statistics at doubling `bin_size`
   gives bigWig zoom levels and clodius tiles; rule 8's merge identity is what
   makes this exact.
-- **Sparse matrices.** A `bin_size` grid crossed with a per-record group key
-  (cell barcode) gives the ArchR/SnapATAC2 tile matrix and cooler's pixel table
-  as a `(bin_id, group, value)` COO table.
+- **Sparse matrices.** A `bin_size` grid with a cell barcode as a group column
+  (rule 2) gives the ArchR/SnapATAC2 tile matrix and cooler's pixel table. What
+  is not yet defined is their usual layout, a `(bin_id, group, value)` COO
+  table.
 - **A `members` aggregate.** The list of the members at a cell: the lossless
   member aggregate for overlapping members on the disjoin, where it is exact.
 - **A delta form.** Boundary deltas (`chrom, pos, delta`: the change in a signal
@@ -831,7 +847,7 @@ possibilities.
   rendering pixel-exact across column boundaries. No browser draws signal that
   way today, so they are not defined here; an implementation can add them under
   these names without conflict.
-- **RunEndEncoded output.** An optional layout of a flat output once Polars and
+- **RunEndEncoded output.** An optional layout of run-form output once Polars and
   pyarrow kernels support it.
 
 ## References

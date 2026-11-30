@@ -20,8 +20,9 @@ accepted.
 | [0008](0008-rasterization.md) | Rasterization, resampling and slicing: aggregating intervals, re-binning a raster, or slicing sequence and signal, over grids laid on zones (the contigs or a table) | Kernel semantics | Draft |
 | [0009](0009-slicing.md) | Slicing: subsetting a raster at many intervals. Folded into 0008 | Kernel semantics | Rejected |
 
-Every RFC in the series is a Draft that has been through one review pass
-(2026-11-18). Each schema RFC opens with the essential type it describes and
+Every RFC in the series is a Draft, except 0009, which was folded into 0008.
+RFCs 0001–0004 and 0008 had a second review pass for consistency on
+2026-11-30. Each schema RFC opens with the essential type it describes and
 treats the file formats as mappings onto it; each kernel RFC defines one
 operation, with transforms on its input or output left to the caller. The
 choices an author is least sure of are listed under "Unresolved questions";
