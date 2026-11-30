@@ -56,7 +56,7 @@ Rasterization takes members (rule 1), zones (rule 4), a grid on each zone (rule
 5\) and one or more aggregates (rules 7 and 8). It emits one value per aggregate
 for every cell, laid out in run or zone form (rule 10). Slicing (rule 11) is
 resampling under `value` onto a one-base grid. Orientation (rule 12) reads a `-`
-zone from the raster's `-` track, from 5′ to 3′.
+zone from the input's `-` track, from 5′ to 3′.
 
 Deriving members from records with structure, such as the aligned blocks of a
 read, the exons of a gene, the blocks of a BED12, or one base of each, is a
@@ -73,22 +73,23 @@ transform on the input before the operation.
 
 2. **Groups.** The caller MAY name one or more **group columns** of the members.
    The operation then runs separately for each distinct combination of their
-   values, with null as a value of its own, as in a group-by. The most commmon
-   example is to group by strand.
+   values, with null as a value of its own, as in a group-by. The most common
+   example is to group by strand. The output MUST let a reader tell the groups
+   apart, for example by a group column or by a separate value column per group;
+   this RFC does not fix how.
 
-3. **Contig lengths.** The operation requires contig lengths. They come from the
-   caller or from a side channel of the input. A member on a contig not in the
-   list MUST be dropped. If no length is available for a contig, an
-   implementation MUST refuse rather than guess. Any part of a member outside
-   `[0, length)` of its contig is cut off, and a member entirely outside its
-   contig contributes nothing. A producer SHOULD emit a warning if members
-   partially or fully outside a contig are detected.
+3. **Contig lengths.** The operation requires contig lengths (RFC 0001 rule 17).
+   A member on a contig not in the list MUST be dropped. If no length is
+   available for a contig, an implementation MUST refuse rather than guess. Any
+   part of a member outside `[0, length)` of its contig is cut off, and a member
+   entirely outside its contig contributes nothing. A producer SHOULD emit a
+   warning if members partially or fully outside a contig are detected.
 
 4. **Zones.** By default each contig is a zone. Otherwise the caller gives a
    zone table of intervals, which may overlap, repeat and appear in any order.
    Each zone is independent: its grid has nothing to do with the grid of any
-   other zone. A zone MAY extend past its contig. Its cells there have no
-   members and are empty.
+   other zone. A zone MAY extend past its contig. Rule 9 says what its cells
+   there hold.
 
 ### Grids
 
@@ -142,9 +143,8 @@ of overlapping members, but not the depth across the cell.
 An overlap-weighted sum or count, Σ value × overlap length, equals a two-step
 result: the disjoin under `sum` (or `count`, for a weight of 1), then resampling
 onto the target grid under `sum` (rule 8). An overlap-weighted mean is the ratio
-of the two. This only works under certain null propagation rules: when `sum`
-ignores members whose target value is null or NaN, and returns NaN when every
-member belonging to a cell is null or NaN.
+of the two. This relies on how `sum` treats null and NaN (rule 7): it skips
+both, and it is NaN when every member of a cell has a NaN target value.
 
 Other overlap-weighted aggregates have no such decomposition, but can be
 calculated using intersection joins and reductions.
@@ -162,6 +162,11 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     reduces a column, such as `sum`, reduces one **target column**, which the
     caller MUST name.
 
+    `sum` skips members whose target value is null or NaN. A member with a null
+    target value counts as absent. When every member of a cell has a NaN target
+    value, `sum` is NaN, so that the cell records a measurement that is not a
+    number rather than a zero.
+
     | Name            | Definition over the members that belong to a cell                         | Type      |
     | --------------- | ------------------------------------------------------------------------- | --------- |
     | `count`         | the number of members                                                     | `Int64`   |
@@ -172,12 +177,16 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     a group (rule 2) and a value column. Its values may be of any type. A raster
     is given in one of three ways:
 
-    - a member table whose rows do not overlap within a group, with value
-      columns as RFC 0004 defines them; an RFC 0004 run-form table is one;
+    - a member table whose rows do not overlap within a group; an RFC 0004
+      run-form table is one;
     - an RFC 0004 zone-form table whose zones do not overlap within a group;
     - an RFC 0002 sequence table. Each row is a zone covering the whole contig
       named by `name`, and each character of `sequence` is the value of one base
       (RFC 0002 rule 3). A sequence has no gaps.
+
+    The caller MUST name the value columns to resample, one or more, and an
+    implementation MUST NOT supply a default. Each is resampled separately. For
+    a sequence table, the value column is `sequence`.
 
     An implementation MUST reject an input whose rows overlap within a group and
     a value column, rather than choose a reduction for the caller. Resampling
@@ -199,8 +208,9 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
 
     `value` is lossless and keeps the track's type. It is defined only when the
     grid refines the raster's runs and gaps. An implementation MUST report an
-    error if a cell straddles two runs. `value` applies to values of any type,
-    including sequences, where the values are string characters. The other
+    error for a cell that contains the edge of a run in its interior, whether
+    the other side is another run or a gap. `value` applies to values of any
+    type, including sequences, where the values are string characters. The other
     statistics, and the rules for empty cells, NaN and types below, apply only
     to numeric values.
 
@@ -211,9 +221,12 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     - `min`, `max`, `mean`, `std`: null
 
     **NaN.** NaN is a value (RFC 0004 rule 4), so it is counted in
-    `bases_covered` and `nan_count`. The other base statistics MUST exclude it,
-    unless all values in a cell are null or NaN. `bases_covered − nan_count`
-    gives the number of covered bases that are not NaN.
+    `bases_covered` and `nan_count`. The other base statistics MUST exclude it.
+    A cell whose values are all NaN therefore has `sum` and `sum_squares` of 0
+    and null `min` and `max`, the identities of the merge rules below, so that
+    merging it with another cell gives the other cell's statistics.
+    `bases_covered − nan_count` gives the number of covered bases that are not
+    NaN.
 
     **Types.** Positions follow RFC 0001 rule 6. `sum` and `sum_squares` are
     `Float64`, even for a `Float32` track, because a sum of many `Float32`
@@ -252,8 +265,9 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     MUST choose a policy for such zones:
 
     - `error`: the operation fails on the first out-of-bounds zone.
-    - `pad`: the zone is used as given. Cells partially or entirely outside the
-      contig are assigned null. A zone entirely outside the contig is allowed,
+    - `pad`: the zone is used as given. A cell partially or entirely outside the
+      contig is null under every aggregate, including `count`, because nothing
+      exists there to measure. A zone entirely outside the contig is allowed,
       and all its cells are null.
     - `clip`: the zone is cut to the contig before its grid is laid. A zone
       entirely outside the contig yields no cells.
@@ -263,7 +277,15 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     zone form. Each aggregate is a value column. This RFC does not otherwise
     specify any rules regarding output column naming and structure.
 
-### Slicing
+    A producer MAY leave empty cells (rule 8) out of run-form output. A reader
+    treats a missing run as a gap with no data (RFC 0004 rule 5). For example,
+    for `count`, this means a region with no members reads as a gap, even though
+    its count is 0. A producer that omits empty cells of `count`,
+    `bases_covered` or `sum` SHOULD set `composeq:fill` to 0 (RFC 0001 rule 12),
+    so that a consumer that fills gaps writes 0 there. Otherwise, a caller who
+    needs the distinction between 0 and no data can request all cells.
+
+### Slicing and orientation
 
 11. **Slicing.** A **slice** is resampling under `value` onto a grid of fixed
     bin size 1 laid on each zone of a zone table, in zone form. Every edge of a
@@ -278,15 +300,15 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
       not a signal table. Under `pad` (rule 9), each position outside the contig
       is the character `N` instead of null.
 
-12. **Orientation.** A caller MAY ask for slices to be oriented by naming a zone
-    attribute that holds a strand, usually `strand`. Without that request, every
-    slice is in genomic order (RFC 0004 rule 8), and an implementation MUST NOT
-    orient it.
+12. **Orientation.** A caller MAY ask for zone-form output to be oriented by
+    naming a zone attribute that holds a strand, usually `strand`. Without that
+    request, every row is in genomic order (RFC 0004 rule 8), and an
+    implementation MUST NOT orient it.
 
-    For orientation, a raster has a `+` track and a `-` track:
+    For orientation, the input has a `+` track and a `-` track:
 
-    - The `-` track of an unstranded raster is the same as its `+` track.
-    - The tracks of a stranded raster are its `+` and `-` groups (rule 2), or a
+    - The `-` track of unstranded input is the same as its `+` track.
+    - The tracks of stranded input are its `+` and `-` groups (rule 2), or a
       pair of value columns that the caller names.
     - The `-` track of a sequence is the complement of its `+` track: `A↔T`,
       `C↔G`, and the IUPAC ambiguity codes `R↔Y`, `K↔M`, `B↔V`, `D↔H`. `S`, `W`
@@ -295,15 +317,18 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
       `U`, `*`, `-` and `.`, maps to itself. An implementation MUST NOT report
       an error for a character with no complement.
 
-    A `+` zone is sliced from the `+` track in genomic order. A `-` zone is
-    sliced from the `-` track and reversed, so that element or character *i*
-    holds the value at base `end − 1 − i`. For a sequence, this is the reverse
-    complement. A zone whose strand is `?` or null is sliced in genomic order
-    from an unstranded raster. For a stranded raster, such a zone is an error.
+    The row of a `+` zone is computed from the `+` track, in genomic order. The
+    row of a `-` zone is computed from the `-` track, and its value lists are
+    then reversed, so that element *i* belongs to the cell *L − 1 − i* in
+    genomic order. Its cell coordinates, if any, are not reversed. In a slice,
+    element or character *i* of a `-` row holds the value at base `end − 1 − i`,
+    and for a sequence this is the reverse complement. A zone whose strand is
+    `?` or null is computed in genomic order from unstranded input. For stranded
+    input, such a zone is an error.
 
-    Signal values are not negated or otherwise changed. Orientation is applied
-    after padding, so padding that lies past the contig's end in reference
-    coordinates appears at the start of an oriented `-` slice.
+    Values are not negated or otherwise changed. Orientation is applied after
+    padding, so padding that lies past the contig's end in reference coordinates
+    appears at the start of an oriented `-` row.
 
 ## Motivation
 
@@ -723,18 +748,9 @@ stated as `disjoin` cells.
 
 ## Unresolved questions
 
-1. **The disjoin output and RFC 0004's interval form.** A sparse output over the
-   disjoin has a row only where a member lies, and rule 8 reads an absent base
-   as zero for `count`-like aggregates. RFC 0004 rule 3 defines an absent row as
-   *no data*, distinct from zero, and forbids inventing or dropping zero rows.
-   The two give the same shape opposite semantics for an absent row, and a
-   producer may label such an output `signal/0.1` (rule 10). Either a count-like
-   output over `disjoin` fills the gaps with zero rows so that it is a plain RFC
-   0004 table, or this RFC states that its absent rows mean zero under those
-   aggregates and no data under `value` and the summaries. Rule 10 now allows
-   the first as the dense choice, which removes the conflict for a producer that
-   takes it; what a sparse count-like output's absent rows mean to an RFC 0004
-   consumer is still open. Deferred.
+None at present. Whether a sparse `count` output's absent rows mean zero or no
+data was open in an earlier draft; rule 10 settles it: they mean no data, and
+`composeq:fill` says what to fill them with.
 
 Other questions an earlier draft carried (MAPQ 255 in a filter, the Tn5
 arithmetic of particular tools, the `mate_overlap` tie-break, the weight

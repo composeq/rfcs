@@ -68,8 +68,10 @@ A **cell** is one interval of a partition of a zone; a track's value over a cell
 is defined when one run covers the whole cell. A position of a zone that no run
 covers has **no data**, which is distinct from a value of zero.
 
-A **value column** holds a track's values; a table's value columns are its
-columns other than its zone columns, locus columns, and `track`.
+A **value column** holds a track's values. Other columns are attribute columns
+(RFC 0003 rule 2). A column's type does not say whether it is a value column, so
+an operation that reads a signal table is told which columns are value columns
+by its caller (RFC 0008 rule 8).
 
 A table in interval form can hold several tracks either in (i) a **wide**
 layout, with one value column per track, which may be flat or in a nested
@@ -93,14 +95,15 @@ Each row corresponds to a run interval of a single value per track.
 | `end`                | integer      | required    | no       | one past the 0-based last base                                              |
 | `track`              | string       | optional    | no       | the name of the run's track (tidy form only)                                |
 | *value columns* …    | numeric      | one or more | yes      | a track's value over `[start, end)`                                         |
+| *attributes* …       | any          | optional    | any      | any further property of the run (RFC 0003 rule 2)                           |
 
 1. **Zones.** A table holds runs of one or more zones, with one or more tracks
    defined on each. Zones are independent: runs of different zones MAY overlap.
    A producer SHOULD emit sufficient information about each zone to decode its
-   extent, assuming contig lengths are known out-of-band. A producer MUST emit
-   `chrom`, since it is also a locus column for each run interval. If zones
-   extents are not indicated, each unique contig in the table is considered a
-   zone. If zones are more precise than whole contigs, it MUST also emit either:
+   extent, given contig lengths (0001 rule 17). A producer MUST emit `chrom`,
+   since it is also a locus column for each run interval. If zones extents are
+   not indicated, each unique contig in the table is considered a zone. If zones
+   are more precise than whole contigs, it MUST also emit either:
 
    - (i) a join key to a companion zone table, `zone_id`.
    - (ii) the zone's start and end, (`zone_start`, `zone_end`) prefixed to avoid
@@ -108,8 +111,9 @@ Each row corresponds to a run interval of a single value per track.
      attributes.
 
 2. **Columns.** Producers MUST emit `start` and `end` under these names (0001
-   rule 1) and MAY add columns. A table with one track or in tidy layout SHOULD
-   name its value column `value`. Consumers MUST look columns up by name.
+   rule 1) and MAY add attribute columns of any type. A table with one track or
+   in tidy layout SHOULD name its value column `value`. Consumers MUST look
+   columns up by name.
 
 3. **Runs.** Within one track and one zone, runs MUST NOT overlap. A producer
    that reads a source whose runs overlap MUST report an error (0001 rule 11).
@@ -125,8 +129,10 @@ Each row corresponds to a run interval of a single value per track.
 5. **Gaps.** Any position in a given zone and track not covered by a run (a gap)
    is considered to have no data associated with it. A null emitted in a value
    column also means no data over a run's extent and is equivalent to an absent
-   run. A producer MAY write a gap as a null run and MAY leave it out. A zero is
-   a measurement: a producer MUST NOT write a zero for a gap.
+   run. A producer MAY write a gap as a null run and MAY leave it out. Zero is a
+   value, distinct from a gap: a producer that reads a source MUST NOT write a
+   zero where the source has a gap, and MUST NOT leave out a run that the source
+   gives a value of zero.
 
 6. **Multiple tracks.** A table in interval form MAY hold several tracks, using
    exactly one of two layouts:
@@ -153,20 +159,20 @@ Each row corresponds to a zone and the tracks that cover it.
 07. **Zones.** A table holds runs of one or more zones, with one or more tracks
     defined on each. Zones are independent: runs of different zones MAY overlap.
     A producer SHOULD emit sufficient information about each zone to decode its
-    extent, assuming contig lengths are known out-of-band. A producer MUST emit
-    `chrom`, since it is also a locus column for each run interval. If zones
-    extents are not indicated, each unique contig in the table is considered a
-    zone. If zones are more precise than whole contigs, it MUST also emit
-    either:
+    extent, given contig lengths (0001 rule 17). A producer MUST emit `chrom`,
+    since it is also a locus column for each run interval. If zones extents are
+    not indicated, each unique contig in the table is considered a zone. If
+    zones are more precise than whole contigs, it MUST also emit either:
 
     - (i) a join key to a companion zone table, `zone_id`.
     - (ii) the zone's start and end, (`start`, `end`) and optionally the zone's
       `strand` or other zone attributes.
 
 08. **Cells.** The list fields of a row, its cell coordinates and its value
-    columns, have the same length *L*. Their elements MUST be in genomic order.
-    A row is **dense** when its cells cover the zone, and **sparse** when they
-    may leave gaps. It gives its cells in exactly one of these ways:
+    columns, have the same length *L*. Their elements MUST be in genomic order,
+    except in a row that RFC 0008 rule 12 has oriented. A row is **dense** when
+    its cells cover the zone, and **sparse** when they may leave gaps. It gives
+    its cells in exactly one of these ways:
 
     - *Dense, implicit*: includes none of the additional columns below. Cell *i*
       is interpreted as running from `start + floor(i·(end − start)/L)` to
@@ -189,6 +195,12 @@ Each row corresponds to a zone and the tracks that cover it.
     In a sparse row, the cells MUST NOT overlap and MUST lie inside the zone. A
     position of the zone not covered by a cell is a gap.
 
+    Every way except the absolute one gives cells relative to the zone's `start`
+    and `end`. When a row names its zone only by a join key, its cells are
+    decoded after joining it to the zone table. The five ways convert into one
+    another without loss, so a consumer may support only some of them and
+    convert the others first.
+
 09. **Values.** Element *i* of a values list is the track's value over cell *i*:
     the value of the run that covers the whole cell, or null when no run covers
     it. A producer SHOULD set `composeq:fill` on each list field to indicate how
@@ -201,12 +213,12 @@ Each row corresponds to a zone and the tracks that cover it.
     large zones and large *L*, `LargeList<T>` is the recommended type.
 
 11. **Out of bounds.** A zone MAY extend past the ends of its contig. Elements
-    for cells outside `[0, length)` are null, and the field metadata key
-    `composeq:fill_oob`, which this RFC defines on the terms of 0001 rule 16,
-    says what an out-of-bounds null stands for at tensor hand-off. A consumer
-    tells the two apart from the zone's `start` and `end` and the contig length.
-    A producer MAY refuse an out-of-bounds zone with an error; it MUST NOT
-    shorten the zone silently.
+    for cells entirely or partly outside `[0, length)` are null, and the field
+    metadata key `composeq:fill_oob`, which this RFC defines on the terms of
+    0001 rule 16, says what an out-of-bounds null stands for at tensor hand-off.
+    A consumer tells the two apart from the zone's `start` and `end` and the
+    contig length. A producer MAY refuse an out-of-bounds zone with an error; it
+    MUST NOT shorten the zone silently.
 
 12. **Gaps.** In a dense row, every gap MUST be included as a cell with a null
     value. In a sparse row, a gap MAY be included as a cell with a null value or

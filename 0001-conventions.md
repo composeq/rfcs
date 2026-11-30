@@ -227,6 +227,14 @@ parent.
     stream's metadata; a producer SHOULD expose them through a side channel next
     to it, in a shape the schema RFC MAY specify.
 
+17. **Contig lengths.** Some operations and checks need the length of each
+    contig: a grid laid on whole contigs, or a test for whether an interval
+    extends past its contig. The lengths are a side channel (rule 16): a list
+    of `chrom` names with their lengths, taken from the caller or from a
+    source's header or index (a FASTA index, a bigWig or SAM header). They are
+    not carried in the stream or its metadata. An RFC that needs them cites
+    this rule.
+
 ## Motivation
 
 The prior-art surveys for alignments, variants, annotations, intervals and
