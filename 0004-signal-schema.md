@@ -34,8 +34,10 @@ intervals along a track. A values list holds one element per cell, where cells
 corresponding to gaps are assigned null. Commonly, cells represent single
 nucleotides, bins of a fixed width, or a zone divided into a fixed number of
 equal or nearly-equal sized bins, so the bin edges are implicit and can be
-reconstructed. In the general case, lists of `starts` and `ends` can be included
-to define an arbitrary partition of a zone into cells.
+reconstructed. A `bin_size` column gives cells of a fixed width with a shorter
+last cell, and `block_starts` gives any other cells of a dense row. A sparse row
+may leave gaps out, as run form does, and gives its cells as `starts` and `ends`
+or as `block_starts` and `block_sizes`.
 
 A signal track's values may represent statistics derived from a collection of
 intervals or resampled a finer genomic signal raster onto a coarser grid.
@@ -49,10 +51,10 @@ RFC 2119 / RFC 8174. This RFC follows CompoSeq RFC 0001.
 
 This RFC specifies one data type, **Signal 0.1**, in two layouts:
 
-| Layout    | `composeq:schema`  | One row per                                        |
-| --------- | ------------------ | -------------------------------------------------- |
-| Run form  | `signal-runs/0.1`  | a run: an interval with one value per track        |
-| Zone form | `signal-zones/0.1` | a zone: a list per zone with one element per cell  |
+| Layout    | `composeq:schema`  | One row per                                       |
+| --------- | ------------------ | ------------------------------------------------- |
+| Run form  | `signal-runs/0.1`  | a run: an interval with one value per track       |
+| Zone form | `signal-zones/0.1` | a zone: a list per zone with one element per cell |
 
 ### Terms
 
@@ -138,12 +140,15 @@ Each row corresponds to a run interval of a single value per track.
 
 Each row corresponds to a zone and the tracks that cover it.
 
-| Column               | Logical type    | Presence                            | Nullable           | Meaning                                                                     |
-| -------------------- | --------------- | ----------------------------------- | ------------------ | --------------------------------------------------------------------------- |
-| `chrom`              | string          | required                            | no                 | contig of the track's zone                                                  |
-| *other zone columns* | -               | optional                            | no                 | other locus columns describing zone intervals or a join key to a zone table |
-| `block_starts`       | list of integer | required when cells are not implied | no                 | the cell offsets relative to the zone start                                 |
-| *value columns* …    | list of numeric | one or more                         | no (elements: yes) | one element per cell                                                        |
+| Column               | Logical type    | Presence                           | Nullable           | Meaning                                                                     |
+| -------------------- | --------------- | ---------------------------------- | ------------------ | --------------------------------------------------------------------------- |
+| `chrom`              | string          | required                           | no                 | contig of the track's zone                                                  |
+| *other zone columns* | -               | optional                           | no                 | other locus columns describing zone intervals or a join key to a zone table |
+| `starts`, `ends`     | list of integer | sparse, absolute (rule 8)          | no                 | each cell's start and end, in reference coordinates                         |
+| `block_starts`       | list of integer | dense explicit, or sparse relative | no                 | each cell's offset from the zone's start                                    |
+| `block_sizes`        | list of integer | sparse relative                    | no                 | each cell's width                                                           |
+| `bin_size`           | integer         | dense fixed width                  | no                 | the width of every cell but the last                                        |
+| *value columns* …    | list of numeric | one or more                        | no (elements: yes) | one element per cell                                                        |
 
 07. **Zones.** A table holds runs of one or more zones, with one or more tracks
     defined on each. Zones are independent: runs of different zones MAY overlap.
@@ -158,26 +163,31 @@ Each row corresponds to a zone and the tracks that cover it.
     - (ii) the zone's start and end, (`start`, `end`) and optionally the zone's
       `strand` or other zone attributes.
 
-08. **Cells.** The list fields (`block_starts`, value columns) of a row have the
-    same length *L*. Its elements correspond to partition cells and MUST be in
-    genomic order. When a row carries `block_starts`, that list and the zone's
-    bounds define the cell bounds:
+08. **Cells.** The list fields of a row, its cell coordinates and its value
+    columns, have the same length *L*. Their elements MUST be in genomic order.
+    A row is **dense** when its cells cover the zone, and **sparse** when they
+    may leave gaps. It gives its cells in exactly one of these ways:
 
-    - The *L* cells, in order, non-overlapping and span `[start, end)`.
-    - Cell *i* runs from `start` + `block_starts[i]` to
-      `start + block_starts[i+1]`, except for the last cell, which runs to `end`
-      `block_starts[0]` is always 0.
+    - *Dense, implicit*: includes none of the additional columns below. Cell *i*
+      is interpreted as running from `start + floor(i·(end − start)/L)` to
+      `start + floor((i+1)·(end − start)/L)`. When *L* equals `end − start`, the
+      cells are single bases. When *L* exceeds the zone length, some cells are
+      zero-width and hold the value at their start. A producer MAY use this form
+      only when the cells are those slices.
+    - *Dense, fixed width*: includes `bin_size`, an integer column. Cell *i* is
+      interpreted as running from `start + i·bin_size` to
+      `min(start + (i+1)·bin_size, end)`, so the last cell holds the remainder
+      and *L* is `ceil((end − start) / bin_size)`.
+    - *Dense, explicit*: `block_starts` alone, each cell's offset from the
+      zone's `start`. `block_starts[0]` MUST be 0. Each cell runs to the next
+      cell's start, and the last cell runs to the zone's `end`.
+    - *Sparse, absolute*: `starts` and `ends`, each cell's coordinates on the
+      reference. This is run form grouped by zone.
+    - *Sparse, relative*: `block_starts` and `block_sizes`, each cell's offset
+      from the zone's `start` and its width, as in BED12.
 
-    When `block_starts` is not emitted, cell *i* is assumed to run from
-    `start + floor(i·(end − start)/L)` to
-    `start + floor((i+1)·(end − start)/L)`. As a result:
-
-    - When *L* equals `end − start` the cells are single nucleotide positions.
-    - When *L* exceeds the zone length, some cells are zero-width and hold the
-      value at their start.
-
-    A producer MUST emit `block_starts` when the cells are not those slices and
-    MAY omit them when they are.
+    In a sparse row, the cells MUST NOT overlap and MUST lie inside the zone. A
+    position of the zone not covered by a cell is a gap.
 
 09. **Values.** Element *i* of a values list is the track's value over cell *i*:
     the value of the run that covers the whole cell, or null when no run covers
@@ -190,14 +200,6 @@ Each row corresponds to a zone and the tracks that cover it.
     report an error; it MUST NOT clip or pad a zone to make lengths agree. For
     large zones and large *L*, `LargeList<T>` is the recommended type.
 
-    A `FixedSizeList<T>[L]` column with *N* rows can be handed to a tensor
-    library without copying: its child values buffer is a contiguous `(N, L)`
-    array of `T`. A consumer MUST take the child through the array's offset
-    (`flatten()` in pyarrow), not the raw child, because a sliced array keeps
-    the full child buffer. The consumer first writes the fills of rules 9 and
-    11 into the null slots, in place when it owns the buffer, and then drops
-    the validity bitmap (RFC 0001 rule 12).
-
 11. **Out of bounds.** A zone MAY extend past the ends of its contig. Elements
     for cells outside `[0, length)` are null, and the field metadata key
     `composeq:fill_oob`, which this RFC defines on the terms of 0001 rule 16,
@@ -206,10 +208,20 @@ Each row corresponds to a zone and the tracks that cover it.
     A producer MAY refuse an out-of-bounds zone with an error; it MUST NOT
     shorten the zone silently.
 
-12. **Gaps.** In zone form, all gaps MUST be explicitly included as cells.
+12. **Gaps.** In a dense row, every gap MUST be included as a cell with a null
+    value. In a sparse row, a gap MAY be included as a cell with a null value or
+    left out, as in run form (rule 5).
 
 13. **Multiple tracks.** A table in zone form MAY hold several tracks, using the
     **wide** layout, with one value column per track, as in rule 6.
+
+14. **Tensor handoff.** A `FixedSizeList<T>[L]` column with *N* rows can be
+    handed to a tensor library without copying: its child values buffer is a
+    contiguous `(N, L)` array of `T`. A consumer MUST take the child through the
+    array's offset (`flatten()` in pyarrow), not the raw child, because a sliced
+    array keeps the full child buffer. The consumer first writes the fills of
+    rules 9 and 11 into the null slots, in place when it owns the buffer, and
+    then drops the validity bitmap (RFC 0001 rule 12).
 
 ### Metadata
 
@@ -303,15 +315,16 @@ whole cell, as an interval row's is over its run, and a *statistic* when it
 summarizes the cell, whatever the width. Seen as the flat table grouped by
 window, a nested row is nothing new: the interval form imploded gives the dense
 window form, the summary form imploded gives the dense summary form, and the
-cells' coordinates implode with them into `starts` and `ends`. Those lists are
-dropped when the row recovers them, one cell per base or *L* equal slices, which
-is why a tensor loader sees a `values` list and nothing else, and carried
-otherwise, which is why a disjoin within each gene or a digest's fragments can
-be nested too. The slice width is part of neither form: windows of different
-lengths rescaled to a common *L* (deepTools' `scale-regions`) and windows binned
-at a width that divides them are the same rows, and what the width was is a fact
-about the producer. The arithmetic for equal slices is UCSC's, with floors, so
-that it round-trips to the flat table's integer cells.
+cells' coordinates implode with them into `starts` and `ends`, a sparse row that
+may leave gaps out as run form does. A row whose cells cover the zone is dense
+and needs less: `block_starts` alone, or nothing when the row recovers its
+cells, one cell per base or *L* equal slices. That is why a tensor loader sees a
+`values` list and nothing else, and why a disjoin within each gene or a digest's
+fragments can be nested too. The slice width is part of neither form: windows of
+different lengths rescaled to a common *L* (deepTools' `scale-regions`) and
+windows binned at a width that divides them are the same rows, and what the
+width was is a fact about the producer. The arithmetic for equal slices is
+UCSC's, with floors, so that it round-trips to the flat table's integer cells.
 
 **Null, not NaN, for no data in dense form, filled by the consumer.** Tensor
 loaders use NaN or 0, but either collides with a real value: bigWig can store
@@ -502,7 +515,10 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
   slice extent follows from `start`, `end` and *L* alone.
 - **Cells recovered or carried:** a window `[0,25)` with *L* = 4 has cells
   `[0,6) [6,12) [12,18) [18,25)` from the row alone; the same window cut at
-  width 10 carries `starts = [0,10,20]` and `ends = [10,20,25]`.
+  width 10 carries `bin_size = 10`, or `block_starts = [0,10,20]`. A sparse row
+  over `[100,200)` with runs `[110,120)` and `[150,160)` carries
+  `starts = [110,150]` and `ends = [120,160]`, or `block_starts = [10,50]` and
+  `block_sizes = [10,10]`, and the positions between them are gaps.
 - **Implode and explode:** a flat summary table over a zone table, grouped by
   `zone_id` in cell order, equals the dense summary table of the same query, and
   that table exploded equals the flat one.
