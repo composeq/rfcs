@@ -190,6 +190,14 @@ Each row corresponds to a zone and the tracks that cover it.
     report an error; it MUST NOT clip or pad a zone to make lengths agree. For
     large zones and large *L*, `LargeList<T>` is the recommended type.
 
+    A `FixedSizeList<T>[L]` column with *N* rows can be handed to a tensor
+    library without copying: its child values buffer is a contiguous `(N, L)`
+    array of `T`. A consumer MUST take the child through the array's offset
+    (`flatten()` in pyarrow), not the raw child, because a sliced array keeps
+    the full child buffer. The consumer first writes the fills of rules 9 and
+    11 into the null slots, in place when it owns the buffer, and then drops
+    the validity bitmap (RFC 0001 rule 12).
+
 11. **Out of bounds.** A zone MAY extend past the ends of its contig. Elements
     for cells outside `[0, length)` are null, and the field metadata key
     `composeq:fill_oob`, which this RFC defines on the terms of 0001 rule 16,
@@ -576,7 +584,7 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
 - **Float16 payloads** as a derived representation for ML targets
   (Basenji/Enformer); DuckDB cannot import them, so they are not a schema type.
 - **Strand-aware signal** (a `strand` column per 0001 rule 8 for stranded bigWig
-  pairs), and reverse-complementing dense windows in RFC 0009.
+  pairs), and orienting zone-form windows as RFC 0008 rule 12 does.
 - **Run-end encoding.** Arrow's `RunEndEncoded` layout, Bioconductor's `Rle`
   with ends instead of lengths, would make a per-base table
   `(chrom, pos, value)` or a tiled interval table as compact as the interval

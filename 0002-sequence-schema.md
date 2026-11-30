@@ -444,11 +444,11 @@ test whole-file reads only, not region queries (see Scope). They will cover:
 
 ## Future possibilities
 
-- **Slicing.** A kernel that takes a table of intervals and returns one row per
-  interval with the sequence it covers, echoing the query's columns; strand,
-  out-of-bounds handling and reverse complement are its to specify. It is
-  outside this RFC because it needs coordinate conventions and produces output
-  beyond this schema.
+- **Slicing.** Extracting the sequence covered by each interval of a table is
+  now specified by RFC 0008: a sequence table is a raster with byte values, and
+  a slice is resampling under `value` onto a one-base grid (its rule 11), with
+  out-of-bounds handling in its rule 9 and reverse complement in its rule 12.
+  It is outside this RFC because it is an operation, not a schema.
 
 - **Content digests.** FASTA, FASTQ and 2bit do not store digests, so this RFC
   defines none. Per-sequence digests are kernels for the Execution workstream.

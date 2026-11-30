@@ -5,7 +5,7 @@ status: Draft
 type: Kernel semantics
 created: 2026-11-18
 discussion:
-supersedes:
+supersedes: [9]
 ---
 
 # RFC 0008: Rasterization and resampling
@@ -52,9 +52,11 @@ RFC 2119 / RFC 8174.
 
 ### Scope
 
-Rasterization takes members (rule 1), zones (rule 3), a grid on each zone (rule
-4\) and one or more aggregates (rules 6 and 7). It emits one value per aggregate
-for every cell, laid out in run or zone form (rule 10).
+Rasterization takes members (rule 1), zones (rule 4), a grid on each zone (rule
+5\) and one or more aggregates (rules 7 and 8). It emits one value per aggregate
+for every cell, laid out in run or zone form (rule 10). Slicing (rule 11) is
+resampling under `value` onto a one-base grid. Orientation (rule 12) reads a `-`
+zone from the raster's `-` track, from 5′ to 3′.
 
 Deriving members from records with structure, such as the aligned blocks of a
 read, the exons of a gene, the blocks of a BED12, or one base of each, is a
@@ -100,13 +102,13 @@ transform on the input before the operation.
      therefore covered by the same members. Two members that meet end to end
      give two cells, and identical members give one. The gaps between these
      cells, and from them to the ends of the zone, are empty cells. When the
-     members carry `strand`, the disjoin is computed per strand.
+     caller names group columns (rule 2), the disjoin is computed per group.
    - *Fixed bin size*: cells of `b` bases from the zone's start. The last cell
      holds the remainder.
    - *Fixed number of bins*: `n` cells, with the edge of cell *i* at
      `start + floor(i × (end − start) / n)`. Widths differ by at most one base,
      and no edge is fractional. A zone shorter than `n` bases has zero-width
-     cells (rule 5). An empty zone has `n` empty cells.
+     cells (rule 6). An empty zone has `n` empty cells.
    - *Explicit edges*: breakpoints strictly inside the zone, in order. The cells
      run from the zone's start to the first breakpoint, between consecutive
      breakpoints, and from the last breakpoint to the zone's end.
@@ -139,7 +141,7 @@ of overlapping members, but not the depth across the cell.
 
 An overlap-weighted sum or count, Σ value × overlap length, equals a two-step
 result: the disjoin under `sum` (or `count`, for a weight of 1), then resampling
-onto the target grid under `sum` (rule 7). An overlap-weighted mean is the ratio
+onto the target grid under `sum` (rule 8). An overlap-weighted mean is the ratio
 of the two. This only works under certain null propagation rules: when `sum`
 ignores members whose target value is null or NaN, and returns NaN when every
 member belonging to a cell is null or NaN.
@@ -152,104 +154,156 @@ zoom-record summaries (`validCount`, `minVal`, `maxVal`, `sumData`,
 `sumSquares`), with the NaN count added. A producer that wants output that can
 be merged later, such as a pyramid or a zoom level, can emit all six.
 
-6. **Member aggregates.** For any member table, an aggregate is a function of
-   the set of members that belong to a cell, with each member counted once. An
-   implementation MUST offer `count` and `bases_covered`. It MAY offer other
-   aggregates, including aggregates weighted by overlap length (rule 5). This
-   RFC defines none of those beyond what this rule says. An aggregate that
-   reduces a column, such as `sum`, reduces one **target column**, which the
-   caller MUST name.
+07. **Member aggregates.** For any member table, an aggregate is a function of
+    the set of members that belong to a cell, with each member counted once. An
+    implementation MUST offer `count` and `bases_covered`. It MAY offer other
+    aggregates, including aggregates weighted by overlap length (rule 6). This
+    RFC defines none of those beyond what this rule says. An aggregate that
+    reduces a column, such as `sum`, reduces one **target column**, which the
+    caller MUST name.
 
-   | Name            | Definition over the members that belong to a cell                         | Type      |
-   | --------------- | ------------------------------------------------------------------------- | --------- |
-   | `count`         | the number of members                                                     | `Int64`   |
-   | `bases_covered` | the number of bases of the cell that at least one member covers (breadth) | `Int64`   |
-   | `sum` (MAY)     | the sum of the target column over the members                             | `Float64` |
+    | Name            | Definition over the members that belong to a cell                         | Type      |
+    | --------------- | ------------------------------------------------------------------------- | --------- |
+    | `count`         | the number of members                                                     | `Int64`   |
+    | `bases_covered` | the number of bases of the cell that at least one member covers (breadth) | `Int64`   |
+    | `sum` (MAY)     | the sum of the target column over the members                             | `Float64` |
 
-7. **Resampling.** A **raster** is a member table with at most one value per
-   base: its rows do not overlap within a strand and within a track, and its
-   value columns are its tracks as RFC 0004 defines them (its rule 17). An
-   implementation MUST reject an input whose rows overlap within a strand and
-   within a track, rather than choose a reduction for the caller. Resampling
-   reads the value at every base of a cell and emits values or statistics
-   calculated using the values in a cell, the number of covered bases, and/or
-   the cell's width.
+08. **Resampling.** A **raster** assigns at most one value to each base, within
+    a group (rule 2) and a value column. Its values may be of any type. A raster
+    is given in one of three ways:
 
-   **Base statistics.** A resampling implementation MUST offer `value` and
-   SHOULD offer six additional base statistics.
+    - a member table whose rows do not overlap within a group, with value
+      columns as RFC 0004 defines them; an RFC 0004 run-form table is one;
+    - an RFC 0004 zone-form table whose zones do not overlap within a group;
+    - an RFC 0002 sequence table. Each row is a zone covering the whole contig
+      named by `name`, and each character of `sequence` is the value of one base
+      (RFC 0002 rule 3). A sequence has no gaps.
 
-   | Name            | Definition over the bases of a cell `[a, b)`                                               | Type                |
-   | --------------- | ------------------------------------------------------------------------------------------ | ------------------- |
-   | `value`         | the identity: the one value that every base of the cell holds                              | the track's type    |
-   | `bases_covered` | the number of bases that have a value, NaN included (UCSC `validCount`)                    | `Int64`             |
-   | `nan_count`     | the number of bases whose value is NaN; null when the source cannot say (RFC 0004 rule 15) | `Int64`, nullable   |
-   | `sum`           | the sum of the numeric values                                                              | `Float64`           |
-   | `sum_squares`   | the sum of their squares                                                                   | `Float64`           |
-   | `min`, `max`    | the smallest and largest numeric value; null when there is none                            | `Float64`, nullable |
+    An implementation MUST reject an input whose rows overlap within a group and
+    a value column, rather than choose a reduction for the caller. Resampling
+    reads the value at every base of a cell and emits values or statistics
+    calculated using the values in a cell, the number of covered bases, and/or
+    the cell's width.
 
-   `value` is lossless and keeps the track's type. It is defined only when the
-   grid refines the raster's runs and gaps. An implementation MUST report an
-   error if a cell straddles two runs.
+    **Base statistics.** A resampling implementation MUST offer `value` and
+    SHOULD offer six additional base statistics.
 
-   **Empty cells.** A cell with no overlapping members is **empty**. Its
-   aggregates take the values their definitions give on no input:
+    | Name            | Definition over the bases of a cell `[a, b)`                                               | Type                |
+    | --------------- | ------------------------------------------------------------------------------------------ | ------------------- |
+    | `value`         | the identity: the one value that every base of the cell holds                              | the track's type    |
+    | `bases_covered` | the number of bases that have a value, NaN included (UCSC `validCount`)                    | `Int64`             |
+    | `nan_count`     | the number of bases whose value is NaN; null when the source cannot say (RFC 0004 rule 17) | `Int64`, nullable   |
+    | `sum`           | the sum of the numeric values                                                              | `Float64`           |
+    | `sum_squares`   | the sum of their squares                                                                   | `Float64`           |
+    | `min`, `max`    | the smallest and largest numeric value; null when there is none                            | `Float64`, nullable |
 
-   - `count`, `bases_covered`, `sum`, `sum_squares`, `nan_count`: 0
-   - `min`, `max`, `mean`, `std`: null
+    `value` is lossless and keeps the track's type. It is defined only when the
+    grid refines the raster's runs and gaps. An implementation MUST report an
+    error if a cell straddles two runs. `value` applies to values of any type,
+    including sequences, where the values are string characters. The other
+    statistics, and the rules for empty cells, NaN and types below, apply only
+    to numeric values.
 
-   **NaN.** NaN is a value (RFC 0004 rule 4), so it is counted in
-   `bases_covered` and `nan_count`. The other base statistics MUST exclude it,
-   unless all values in a cell are null or NaN. `bases_covered − nan_count`
-   gives the number of covered bases that are not NaN.
+    **Empty cells.** A cell with no overlapping members is **empty**. Its
+    aggregates take the values their definitions give on no input:
 
-   **Types.** Positions follow RFC 0001 rule 6. `sum` and `sum_squares` are
-   `Float64`, even for a `Float32` track, because a sum of many `Float32` values
-   loses precision. Counts (`count`, `bases_covered`, `nan_count`) are `Int64`,
-   or `Int32` from a producer that reports an error on overflow. A producer MUST
-   NOT let a count wrap or saturate, and MUST NOT use a narrower integer type.
+    - `count`, `bases_covered`, `sum`, `sum_squares`, `nan_count`: 0
+    - `min`, `max`, `mean`, `std`: null
 
-   **Merging.** The six base statistics are *distributive* \[1\]: the statistics
-   of two disjoint cells give those of their union by these rules:
+    **NaN.** NaN is a value (RFC 0004 rule 4), so it is counted in
+    `bases_covered` and `nan_count`. The other base statistics MUST exclude it,
+    unless all values in a cell are null or NaN. `bases_covered − nan_count`
+    gives the number of covered bases that are not NaN.
 
-   - `bases_covered + bases_covered`
-   - `nan_count + nan_count` (null if either is null)
-   - `sum + sum`
-   - `sum_squares + sum_squares`
-   - `min(min, min)`, `max(max, max)` (a null `min` or `max` is skipped)
+    **Types.** Positions follow RFC 0001 rule 6. `sum` and `sum_squares` are
+    `Float64`, even for a `Float32` track, because a sum of many `Float32`
+    values loses precision. Counts (`count`, `bases_covered`, `nan_count`) are
+    `Int64`, or `Int32` from a producer that reports an error on overflow. A
+    producer MUST NOT let a count wrap or saturate, and MUST NOT use a narrower
+    integer type.
 
-   **Derived statistics**. An implementation MAY offer derived statistics. The
-   following examples are *algebraic* [1] aggregates: functions of the six base
-   statistics and the cell's width. Examples:
+    **Merging.** The six base statistics are *distributive* \[1\]: the
+    statistics of two disjoint cells give those of their union by these rules:
 
-   | Name            | Definition                                                                                                                                                                              | Type                |
-   | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-   | `mean`          | `sum / (bases_covered − nan_count)`; null when that is 0 or `nan_count` is null (pyBigWig, pybbi, UCSC `mean`)                                                                          | `Float64`, nullable |
-   | `mean0`         | the mean over every base of the cell, uncovered bases taken as 0: `sum / ((b − a) − nan_count)` (UCSC `mean0`, pybigtools `uncovered=0`, mosdepth `--by`, Bioconductor `binnedAverage`) | `Float64`           |
-   | `std`           | `sqrt(sum_squares / n − (sum / n)²)` with `n = bases_covered − nan_count`; null when `n = 0`                                                                                            | `Float64`, nullable |
-   | `coverage_frac` | `bases_covered / (b − a)` (UCSC `coverage`)                                                                                                                                             | `Float64`           |
+    - `bases_covered + bases_covered`
+    - `nan_count + nan_count` (null if either is null)
+    - `sum + sum`
+    - `sum_squares + sum_squares`
+    - `min(min, min)`, `max(max, max)` (a null `min` or `max` is skipped)
 
-   A name ending in `0` (`mean0`, `min0`, `max0`, `std0`) MAY be used to denote
-   a statistic that takes uncovered bases as 0. Note that a statistic with no
-   bounded intermediate, such as a median or a mode, is *holistic*: it cannot be
-   computed from merged summaries.
+    **Derived statistics**. An implementation MAY offer derived statistics. The
+    following examples are *algebraic* [1] aggregates: functions of the six base
+    statistics and the cell's width. Examples:
 
-8. **Out of bounds zones.** A zone is **out of bounds** when `start < 0` or
-   `end > length(chrom)`. When the zones come from a zone table, the caller MUST
-   choose a policy for such zones:
+    | Name            | Definition                                                                                                                                                                              | Type                |
+    | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+    | `mean`          | `sum / (bases_covered − nan_count)`; null when that is 0 or `nan_count` is null (pyBigWig, pybbi, UCSC `mean`)                                                                          | `Float64`, nullable |
+    | `mean0`         | the mean over every base of the cell, uncovered bases taken as 0: `sum / ((b − a) − nan_count)` (UCSC `mean0`, pybigtools `uncovered=0`, mosdepth `--by`, Bioconductor `binnedAverage`) | `Float64`           |
+    | `std`           | `sqrt(sum_squares / n − (sum / n)²)` with `n = bases_covered − nan_count`; null when `n = 0`                                                                                            | `Float64`, nullable |
+    | `coverage_frac` | `bases_covered / (b − a)` (UCSC `coverage`)                                                                                                                                             | `Float64`           |
 
-   - `error`: the operation fails on the first out-of-bounds zone.
-   - `pad`: the zone is used as given. Cells partially or entirely outside the
-     contig are assigned null. A zone entirely outside the contig is allowed,
-     and all its cells are null.
-   - `clip`: the zone is cut to the contig before its grid is laid. A zone
-     entirely outside the contig yields no cells.
-   - `drop`: the zone yields no output.
+    A name ending in `0` (`mean0`, `min0`, `max0`, `std0`) MAY be used to denote
+    a statistic that takes uncovered bases as 0. Note that a statistic with no
+    bounded intermediate, such as a median or a mode, is *holistic*: it cannot
+    be computed from merged summaries.
 
-9. **Output layout.** The output is an RFC 0004 signal table, in run form or
-   zone form. Each aggregate is a value column. This RFC does not otherwise
-   specify any rules regarding output column naming and structure.
+09. **Out of bounds zones.** A zone is **out of bounds** when `start < 0` or
+    `end > length(chrom)`. When the zones come from a zone table, the caller
+    MUST choose a policy for such zones:
+
+    - `error`: the operation fails on the first out-of-bounds zone.
+    - `pad`: the zone is used as given. Cells partially or entirely outside the
+      contig are assigned null. A zone entirely outside the contig is allowed,
+      and all its cells are null.
+    - `clip`: the zone is cut to the contig before its grid is laid. A zone
+      entirely outside the contig yields no cells.
+    - `drop`: the zone yields no output.
+
+10. **Output layout.** The output is an RFC 0004 signal table, in run form or
+    zone form. Each aggregate is a value column. This RFC does not otherwise
+    specify any rules regarding output column naming and structure.
 
 ### Slicing
+
+11. **Slicing.** A **slice** is resampling under `value` onto a grid of fixed
+    bin size 1 laid on each zone of a zone table, in zone form. Every edge of a
+    raster falls between two bases, so a one-base grid is always a refinement of
+    a raster. That means `value` is always defined for every cell, and each
+    element of a slice holds the value of one base. A slice MUST always select
+    values, not calculate statistics.
+
+    - For a signal, each element has the type of its value column.
+    - For a sequence, a slice is a string of the same type as `sequence`, with
+      one character per base, kept exactly as RFC 0002 rule 3 requires. It is
+      not a signal table. Under `pad` (rule 9), each position outside the contig
+      is the character `N` instead of null.
+
+12. **Orientation.** A caller MAY ask for slices to be oriented by naming a zone
+    attribute that holds a strand, usually `strand`. Without that request, every
+    slice is in genomic order (RFC 0004 rule 8), and an implementation MUST NOT
+    orient it.
+
+    For orientation, a raster has a `+` track and a `-` track:
+
+    - The `-` track of an unstranded raster is the same as its `+` track.
+    - The tracks of a stranded raster are its `+` and `-` groups (rule 2), or a
+      pair of value columns that the caller names.
+    - The `-` track of a sequence is the complement of its `+` track: `A↔T`,
+      `C↔G`, and the IUPAC ambiguity codes `R↔Y`, `K↔M`, `B↔V`, `D↔H`. `S`, `W`
+      and `N` map to themselves. A lowercase letter maps to the lowercase
+      complement, so soft-masking survives. Every other character, including
+      `U`, `*`, `-` and `.`, maps to itself. An implementation MUST NOT report
+      an error for a character with no complement.
+
+    A `+` zone is sliced from the `+` track in genomic order. A `-` zone is
+    sliced from the `-` track and reversed, so that element or character *i*
+    holds the value at base `end − 1 − i`. For a sequence, this is the reverse
+    complement. A zone whose strand is `?` or null is sliced in genomic order
+    from an unstranded raster. For a stranded raster, such a zone is an error.
+
+    Signal values are not negated or otherwise changed. Orientation is applied
+    after padding, so padding that lies past the contig's end in reference
+    coordinates appears at the start of an oriented `-` slice.
 
 ## Motivation
 
@@ -291,6 +345,18 @@ against. This RFC rules the second problem and leaves the first to its callers,
 so that GIQL, quadrat, oxbow and polars-bio can implement one operation and
 check each other.
 
+Slicing, the extraction of sequence and per-base signal at a batch of windows,
+is the input pipeline of every sequence model, and its tools disagree just as
+silently. A window that runs off a contig is truncated by pyfaidx, pysam,
+noodles and kipoiseq, raises an error in pyBigWig, is filled with a sentinel by
+pybbi and GenVarLoader, is dropped by tangermeme, and becomes `""` in Selene.
+Most readers ignore strand. GenVarLoader and gReLU reverse signal along
+position, and bpnet-lite also flips the track axis, which is correct only when
+the tracks are exactly one `+`/`-` pair. Selene pads an out-of-bounds `-` window
+after reverse complementing it, so the padding lands at the wrong end. Two
+projects can read the same BED and FASTA and produce tensors that differ in
+width, orientation or alignment.
+
 ## Rationale and alternatives
 
 **One operation, and where it begins.** A single "pileup" that goes from BAM to
@@ -319,7 +385,7 @@ axes admits the combinations the names left out, the disjoin within each gene, a
 matrix laid out flat, without a new word, and makes plain the two things the
 names muddled: zonal statistics are a zone table with one cell each, and a
 per-base window table is a zone table at one base per cell, the same rows a
-slice (RFC 0009) reads off a raster. Map algebra draws the same lines:
+slice (rule 11) reads off a raster. Map algebra draws the same lines:
 rasterizing onto a lattice is a grid on the contigs, zonal statistics are zones,
 and the disjoin is vector overlay. The by-count grid uses UCSC's integer
 arithmetic because metagenes and matrices need a fixed number of cells per zone
@@ -358,8 +424,8 @@ required the members to carry a column named `value`, which was RFC 0004's
 single-track convention leaking into every input, and a default of `value` when
 such a column exists would have hidden a parameter in a column name and made a
 signal and a BED behave differently for no stated reason. The caller names it,
-as the caller names the out-of-bounds policy in RFC 0009. A raster is the one
-input that needs no name, because RFC 0004 already says which of its columns are
+as the caller names the out-of-bounds policy (rule 9). A raster is the one input
+that needs no name, because RFC 0004 already says which of its columns are
 tracks, and resampling applies to all of them, as slicing does.
 
 **Column names are not this RFC's.** An earlier draft named a pileup's summed
@@ -372,15 +438,15 @@ column with a field per statistic. What a consumer needs is that a column's
 meaning be readable from its name or its struct field, which is RFC 0004 rule
 13's requirement for tables that claim its schema and otherwise the API's.
 
-**Drop counts are the API's to surface, not the stream's.** Rule 2 drops members
+**Drop counts are the API's to surface, not the stream's.** Rule 3 drops members
 on contigs the caller did not name, and a caller should be able to learn how
 many, so that a wrong contig list does not pass unnoticed. An earlier draft said
 the count SHOULD be reported, which named no place and could not be checked: the
-output has no row for it, and metadata is not the place (rule 12). How an
-implementation tells its caller is its API's business, as the parameters it ran
-with are: a return value beside the batch, a warning, a manifest entry.
+output has no row for it, and metadata is not the place (RFC 0001 rule 16). How
+an implementation tells its caller is its API's business, as the parameters it
+ran with are: a return value beside the batch, a warning, a manifest entry.
 
-**Contig lengths from the caller, not the stream (rule 2).** Every grid, every
+**Contig lengths from the caller, not the stream (rule 3).** Every grid, every
 clip and every tiling engine needs them, for every query, and none of that work
 is done per batch: an engine takes the lengths once from the index, the header
 or the genome it serves. Putting them in a window's metadata would repeat a fact
@@ -413,6 +479,55 @@ Integer depth is exact and compact, which is why every depth tool uses it;
 `Int16` is excluded because 32,767 is exceeded routinely at mitochondrial, rDNA
 and amplicon loci.
 
+**Slicing is resampling.** An earlier draft defined slicing in a separate RFC
+0009, as an operation that selects and never computes. Once resampling had the
+identity statistic `value`, a slice of a signal was resampling under `value` on
+a one-base grid, and the two RFCs described the same computation twice. Treating
+a sequence as a raster with character values, for which `value` is the only
+statistic, extends the same definition to FASTA. What 0009 added beyond that,
+the out-of-bounds policy and orientation, applies to any zone table and now
+lives in rules 9 and 12. Its query echo is dropped: the zone identification that
+RFC 0004 requires already joins a row back to its zone.
+
+**A required out-of-bounds policy, not a default.** No single out-of-bounds
+behavior is used by more than a third of the tools surveyed, so any default
+would surprise most users. Three of the five behaviors in the wild (truncate,
+`""`, drop silently) change the output shape without saying so. Requiring the
+caller to choose costs one argument. With the contigs as zones the question
+cannot arise, so the policy is required only for a zone table.
+
+**`N` as the sequence pad.** It is what pyfaidx (`default_seq`), GenVarLoader
+and Selene use, it encodes to all zeros in the usual one-hot, and it is a legal
+FASTA character, so a padded window is still valid sequence. A consumer that
+needs to tell padding from an `N` in the reference compares the zone with the
+contig length.
+
+**Orientation reads the zone's own strand.** An earlier draft defined
+orientation as three steps on a `-` row: reverse every list, complement a
+sequence, and swap the two columns of each strand pair. Giving every raster a
+`+` track and a `-` track makes these one rule. A `-` zone reads the `-` track
+from 5′ to 3′. For an unstranded signal that track is the same as the `+` track,
+for a stranded signal it is the `-` strand's data, and for a sequence it is the
+Crick strand, the complement of the Watson strand. Reverse complementing is then
+not a special case, and sequence and signal stay aligned, because both are read
+the same way. Orientation happens only when the caller names the attribute that
+holds the strand, for the same reason that grouping by strand does (rule 2).
+
+Padding is placed before orientation because a window is a span of reference
+coordinates and the strand only decides how it is read out. Selene's ordering is
+the counterexample.
+
+A `-` zone gives the sense track only. Models that predict both strands, such as
+BPNet, also want the antisense track in the same orientation. A caller gets it
+by slicing the opposite track and reversing the rows of `-` zones, which is a
+per-row expression. bpnet-lite instead flips the whole track axis, which
+permutes tasks when there are more than two tracks. An earlier draft carried
+strand pairs as a struct type and swapped them; this RFC needs neither.
+
+**One-hot and centering are transforms.** One-hot encoding is a transform on a
+sequence slice, and centering is a rewrite of the zone table. Neither changes
+what slicing does, and both are left to the caller.
+
 **Doing nothing.** Each project keeps its own pileup. GIQL #246 has no oracle
 but bedtools; quadrat's tracks and polars-bio's `depth` cannot be compared
 without reading both codebases; and the `mean`/`mean0` ambiguity continues to
@@ -432,7 +547,7 @@ Checked against source code and specifications on 2026-11-17.
   engine (CIGAR-walked, mates counted once) decides the members; the windows are
   a zone table with one cell each under `mean0`.
 - **samtools `bedcov`**: the sum of per-base depth over regions, which is the
-  two-step of rules 6 and 7 done in one pass.
+  two-step of rules 7 and 8 done in one pass.
 - **deepTools 4.x**: reads-overlapping-bin (`count`) above `binSize = 1`, last
   bin short and kept; `--Offset` and RPKM/CPM/BPM/RPGC are transforms on the
   members and on the output.
@@ -440,7 +555,8 @@ Checked against source code and specifications on 2026-11-17.
   `count_overlaps`**: breadth and count over a zone table; `binnify` as
   `bin_size` on the contigs with a short last bin.
 - **polars-bio `depth`**: runs `contig, pos_start, pos_end, coverage(Int16)`,
-  `filter_flag=1796`, 1-based by default. The cautionary case for rule 9.
+  `filter_flag=1796`, 1-based by default. The cautionary case for rule 8's
+  types.
 - **pyranges `coverage_ranges`**: runs with zeros omitted, stranded by default,
   `value_col` for weights; `to_bigwig` normalizes to RPM by default.
 - **GIQL #246 `RASTERIZE`**: self / `grid :=` / `bin :=` modes, `agg :=` with
@@ -451,7 +567,7 @@ Checked against source code and specifications on 2026-11-17.
   **Bioconductor `coverage` / `RleList`, `binnedAverage`, `tileGenome`**:
   run-length signal as a first-class type; `binnedAverage` is `mean0`.
 - **UCSC `bigWigAverageOverBed`**: `size, covered, sum, mean0, mean`; the source
-  of rule 7's names.
+  of rule 8's names.
 - **quadrat `Aggregate` (`005e0f5`)**: a derivation of members (position rules,
   shifts, a record filter) followed by this operation; the most explicit
   statement of what a read contributes, and the reason that choice is left to
@@ -460,7 +576,15 @@ Checked against source code and specifications on 2026-11-17.
   **clodius** (sum/mean tile pyramids): `bin_size` on the contigs and the six
   distributive statistics as a merge-able aggregate state.
 - **The data cube paper [1]**: the distributive, algebraic and holistic classes
-  of aggregate function that rule 7 uses.
+  of aggregate function that rule 8 uses.
+- **pyfaidx, pysam and oxbow (slicing).** pyfaidx truncates at the contig end by
+  default and offers right-only `N` padding; it underlies kipoiseq, Selene,
+  tangermeme and quadrat. pysam clamps the end silently. oxbow's `regions=`
+  stream returns one row per region but does no bound check. Rule 12 takes
+  pyfaidx's case-preserving IUPAC complement.
+- **pybbi `stackup`.** Many windows to an `(n, L)` array, with separate fills
+  for missing and out-of-bounds positions: the precedent for RFC 0004's
+  `composeq:fill` and `composeq:fill_oob`.
 
 ## Migration
 
@@ -478,17 +602,17 @@ Checked against source code and specifications on 2026-11-17.
   contigs cut by the disjoin, `grid := t` is a zone table with one cell each,
   `bin := N` is `bin_size`; `agg := COUNT(*)` is `count`, `agg := SUM(v)` is
   `sum`, and `overlap_length` weighting is an overlap-weighted member aggregate
-  this RFC does not name (rule 6). Deriving members from alignments is a
+  this RFC does not name (rule 7). Deriving members from alignments is a
   projection before `RASTERIZE`, and `COVERAGE(t)` should mean the disjoin of
   the aligned blocks with `count`. `zeros :=` is rule 10. Chrom sizes become a
-  required input (rule 2).
-- **oxbow.** Its bigWig zoom records already are rule 7's six base statistics
+  required input (rule 3).
+- **oxbow.** Its bigWig zoom records already are rule 8's six base statistics
   over a `bin_size` grid, field for field.
 - **deepTools `computeMatrix`.** Is the nested layout over its BED as the zone
   table under `count`, with `bin_size` = its `--binSize` in `reference-point`
   mode (the point and the flanks are a transform on the zone table) and
   `bins = n` in `scale-regions` mode; `--skipZeros` is a consumer's filter on
-  the output, and orienting `-` rows is RFC 0009's reversal.
+  the output, and orienting `-` rows is rule 12.
 
 ## Conformance
 
@@ -502,48 +626,89 @@ stated as `disjoin` cells.
 01. **Count versus depth versus means.** Two intervals of length 50 at `start`
     100 and 140 with `bin_size = 100`: bin `[100,200)` has `count = 2` and
     `bases_covered = 90`. The raster statistics are not defined on the intervals
-    directly (rule 7): over their `disjoin` `count` (depth 1 on `[100,140)`, 2
+    directly (rule 8): over their `disjoin` `count` (depth 1 on `[100,140)`, 2
     on `[140,150)`, 1 on `[150,190)`) the bin has `bases_covered = 90`,
     `sum = 100`, `mean0 = 1.0`, `mean = 100/90`.
+
 02. **Clipped to the contig.** Contig length 120, an interval `[100,150)`:
     `disjoin` with `count` gives `[100,120) = 1`. An interval at `start = 120`
     contributes nothing. Emitted dense, the output is `[0,100) = 0`,
     `[100,120) = 1`, bedtools `genomecov -bga`; sparse, the first row is absent,
     `-bg`.
+
 03. **Empty bins.** `bin_size = 100` on a contig of length 250, one interval
     `[100,150)`: sparse output has one row; dense output has three rows with
     `count` 0, 1, 0, and the last bin is `[200,250)`.
+
 04. **Last short bin.** Contig length 250, `bin_size = 100`: bins `[0,100)`,
     `[100,200)`, `[200,250)`; no bin `[200,300)`.
+
 05. **Depth overflow.** 40,000 identical intervals at one locus: `Int64` depth
     reports 40,000; an `Int32` producer reports it too; emitting 40,000 mod 2¹⁶
     or 32,767 fails the fixture.
-06. **Strands piled separately.** Two intervals on opposite strands over the
-    same bases: the output has `strand` and a run of 1 on each; the same input
-    with its `strand` column dropped gives one run of 2.
+
+06. **Strands piled separately on request.** Two intervals on opposite strands
+    over the same bases, grouped by `strand`: the output has `strand` and a run
+    of 1 on each. The same input without group columns gives one run of 2,
+    although it has a `strand` column.
+
 07. **A zone table echoes the index.** A zone table with a duplicated row, flat
     with `bins = 1`: both rows are emitted with their own `zone_id` and equal
     aggregates; imploded by `zone_id`, they are two nested rows.
+
 08. **Coordinate label.** Input with `composeq:base = "1"` on `start` is
     rejected (or converted and labeled `"0"` on output).
+
 09. **`value` needs disjoint members.** A signal of runs
     `[0,10) = 1.0, [10,20) = 2.0` with `bin_size = 5` under `value` of its
     `value` column gives four bins 1.0, 1.0, 2.0, 2.0; with `bin_size = 8` the
     bin `[8,16)` is an error; two overlapping members under `value` are an
     error.
+
 10. **By-count cells.** A zone `[0,25)` with `bins = 4`: edges at 0, 6, 12, 18
     and 25 (widths 6, 6, 6, 7); nested, the list has four elements and a
     consumer recovers the edges from the zone's extent and the length.
+
 11. **More cells than bases.** A zone `[10,13)` with `bins = 10` under `value`
     over a per-base signal gives the values of bases 10, 10, 10, 10, 11, 11, 11,
     12, 12, 12; flat, the zero-width rows have `start == end`.
+
 12. **Merging two cells.** A signal with runs `[0,50) = 2.0`, `[50,60) = NaN`
     and `[120,200) = 1.0`, resampled with `bin_size = 100` and with
-    `bin_size = 200`. Combining the two 100-base cells by rule 7's merge rule
+    `bin_size = 200`. Combining the two 100-base cells by rule 8's merge rule
     gives the 200-base cell exactly: `bases_covered = 140`, `nan_count = 10`,
     `sum = 180`, `sum_squares = 280`, `min = 1.0`, `max = 2.0`. The same signal
     with the second run removed: the cell `[100,200)` has null `min` and `max`,
     and the merged cell takes the first cell's, `2.0` and `2.0`.
+
+13. **Out-of-bounds zones under each policy.** A zone table with a zone that
+    overhangs the contig's start (`start < 0`), one that overhangs its end, and
+    one entirely outside. `error` fails; `pad` keeps each zone's full width,
+    with nulls for a signal and `N` characters for a sequence on the correct
+    side; `clip` cuts the zones to the contig and gives no cells for the third;
+    `drop` gives no rows for all three. The same zones as the contigs need no
+    policy.
+
+14. **Slice of a signal.** A signal with runs `[0,10) = 1.0` and
+    `[20,30) = 2.0`, sliced at the zone `[5,25)`: twenty elements, five of 1.0,
+    ten nulls and five of 2.0. A zoom level with 10-base cells sliced at a
+    15-base zone gives 15 elements, each cell's statistic repeated over its
+    bases in the statistic's type.
+
+15. **Orientation with padding.** A sequence zone that overhangs the contig's
+    end, with strand `-`, sliced under `pad` and oriented: the `N` padding
+    appears at the start of the slice, and the remaining characters are the
+    reverse complement of the unoriented slice. Without a request to orient, the
+    slice is in genomic order.
+
+16. **Complement table.** A `-` zone over a sequence `acgtRYKMBVDHSWN*-.U`,
+    oriented, gives `U.-*NWSDHBVKMRYacgt`.
+
+17. **Stranded and unstranded signal.** A stranded signal with `+` values 1, 2,
+    3 and `-` values 7, 8, 9 over a 3-base zone. Oriented, a `+` zone gives 1,
+    2, 3 and a `-` zone gives 9, 8, 7. A zone with strand `?` is an error. The
+    `+` values alone, as an unstranded signal, give 3, 2, 1 for the `-` zone and
+    1, 2, 3 for the `?` zone.
 
 ## What would make this a mistake
 
@@ -552,9 +717,9 @@ stated as `disjoin` cells.
   writes it, then a shared definition of that step was worth having after all,
   and the earlier draft's position rules come back as a separate RFC.
 - **`value` as an aggregate confuses more than it unifies.** If the identity is
-  only ever wanted as a slice (RFC 0009), which needs no aggregate, then `value`
-  here names a case nobody calls, and the nested layout under `value` should go
-  with it.
+  only ever wanted as a slice (rule 11), and slicing is clearer as an operation
+  of its own, then the two should be split again, as an earlier draft did in a
+  separate RFC 0009.
 
 ## Unresolved questions
 
@@ -563,7 +728,7 @@ stated as `disjoin` cells.
    as zero for `count`-like aggregates. RFC 0004 rule 3 defines an absent row as
    *no data*, distinct from zero, and forbids inventing or dropping zero rows.
    The two give the same shape opposite semantics for an absent row, and a
-   producer may label such an output `signal/0.1` (rule 12). Either a count-like
+   producer may label such an output `signal/0.1` (rule 10). Either a count-like
    output over `disjoin` fills the gaps with zero rows so that it is a plain RFC
    0004 table, or this RFC states that its absent rows mean zero under those
    aggregates and no data under `value` and the summaries. Rule 10 now allows
@@ -595,7 +760,7 @@ possibilities.
   multiplications on the output that take the mapped-read total and effective
   genome size as inputs.
 - **Pyramids.** Resampling the six merging statistics at doubling `bin_size`
-  gives bigWig zoom levels and clodius tiles; rule 7's merge identity is what
+  gives bigWig zoom levels and clodius tiles; rule 8's merge identity is what
   makes this exact.
 - **Sparse matrices.** A `bin_size` grid crossed with a per-record group key
   (cell barcode) gives the ArchR/SnapATAC2 tile matrix and cooler's pixel table

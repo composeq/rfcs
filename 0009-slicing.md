@@ -1,7 +1,7 @@
 ---
 rfc: 9
 authors: [Nezar Abdennur]
-status: Draft
+status: Rejected
 type: Kernel semantics
 created: 2026-11-18
 discussion:
@@ -9,6 +9,11 @@ supersedes:
 ---
 
 # RFC 0009: Slicing rasters at many intervals
+
+> **Folded into RFC 0008.** Slicing is now defined there as resampling under
+> `value` onto a one-base grid (RFC 0008 rule 11), with the out-of-bounds policy
+> in rule 9, orientation in rule 12, and tensor hand-off in RFC 0004 rule 10.
+> This text is kept for its history and is not maintained.
 
 ## Summary
 
