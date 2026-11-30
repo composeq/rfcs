@@ -598,54 +598,40 @@ what this RFC takes from each:
 - **GA4GH** (retired schemas, VRS, Beacon). 0-based half-open and `calls` nested
   per record. VRS identifiers are deferred (Future possibilities).
 
-## Migration
+## What would make this a mistake
 
-- **oxbow:**
+- **`end` is wrong often enough to be distrusted.** If rule 5 disagrees with
+  bcftools' `%END` or with tabix overlap on real SV and gVCF data, users will
+  recompute it and the column becomes noise. The fix would be to define `end` as
+  `start + len(REF)` only and leave the rest to a derived column.
+- **Inline sample names cost too much.** If the per-row `sample_id` list is a
+  measurable share of a biobank-scale table even when dictionary-encoded, or if
+  engines fail to keep the dictionary through Parquet and materialize the
+  strings, producers will drop the child and consumers will stop expecting it.
+  Then a separate sample table keyed by position, with the stream carrying only
+  a count, should have been the rule.
+- **Write-back is wanted more than expected.** If users routinely need to
+  rebuild a VCF from a table and the side channel in rule 24 is not there when
+  they do (a Parquet file written by a third party, a stream handed between
+  processes), the header should have been carried in the stream after all, at
+  the cost of a key whose absence is not harmless.
+- **Field-major is the wrong required form.** If the common workload is
+  per-sample filtering and joins, sample-major or long is what people
+  materialize, and every producer carries a transpose that is rarely wanted.
+- **The GT struct is too awkward for SQL.** If users reach for a string GT for
+  every query, decoding bought nothing and a `gt_string` view should have been
+  canonical, the same bet RFC 0006 makes for CIGAR by decoding it.
+- **Non-nullable Flags break concatenation** with tables whose header did not
+  declare the Flag, which then lack the child entirely. Union-by-name with a
+  missing non-nullable column fails in some engines.
 
-  - add `end` (rule 5) and make 0-based `start`/`end` the default, with
-    `coords="11"` as the labeled alternative (0001/4);
-  - make the field-major list form (`genotypes`) the default when samples are
-    requested, and keep `genotype_by` as the projection in rule 22;
-  - add the `sample_id` child to both list forms (rule 21); set
-    `composeq:schema`; expose the header through a side channel as `chrom_names`
-    and `chrom_sizes` already are (rule 24);
-  - replace `FixedSizeList` with `List`; emit `false` for absent Flags;
-  - emit `start = −1` for POS 0 instead of null (rule 5);
-  - report errors for unparseable INFO values and GT alleles instead of nulling
-    or dropping them (0001/11); add `info_other` and `genotypes.other` instead
-    of dropping undeclared keys.
+## Unresolved questions
 
-  These are breaking changes and need a matching version bump.
-
-- **datafusion-bio-formats / polars-bio:**
-
-  - `alt`, `id` and `filter` become lists (the `|`-joined `alt` and the `""` for
-    `ALT=.` are the largest user-visible change; the VEP engine needs a join
-    expression);
-  - `qual` becomes `Float32`; `start`/`end` default to 0-based half-open (0001
-    Migration), and move from `UInt32` to a signed type so that POS 0 is
-    representable (rule 5);
-  - INFO moves into an `info` struct, and the single-sample special case goes
-    away so that `genotypes` has the same shape for one sample as for many; the
-    `fmt_` prefix is no longer needed;
-  - GT becomes the rule 19 struct; the `vcf_an`/`vcf_ac`/`vcf_af` UDFs read
-    `allele` instead of parsing text; the dosage mode becomes a derived form;
-  - the `bio.vcf.*` metadata is retired from the stream: sample names move into
-    `sample_id` (rule 21), and the contig list, header lines and field
-    definitions into a side channel (rule 24); the keys may still be emitted
-    during a transition (RFC 0001 unresolved question 1);
-  - the `_long` view is unchanged in purpose and becomes the long-table RFC's
-    reference implementation.
-
-- **vcf2parquet** (not a member project) produces the split-per-ALT form and is
-  unaffected until that RFC exists.
-
-- **Existing Parquet files** from either tool stay readable. oxbow output lacks
-  `end` and sample names, so it has to be re-read from the source to conform.
-  datafusion-bio-formats output converts by splitting the joined strings,
-  parsing GT and moving the sample names from the `genotypes` field metadata
-  into `sample_id`, except that `ALT=.` as `""` and PASS as `"PASS"` are
-  recoverable only by convention.
+1. **Which genotype form is required.** This draft requires field-major. The
+   argument is the tensor roadmap and BCF's layout; the counter-argument is that
+   most prior art (Glow, Exon, BigQuery, duckhts) is sample-major.
+2. **`filter`:** empty list for PASS, or Glow's `["PASS"]`.
+3. **Allele index out of range** (rule 19): error, or kept.
 
 ## Conformance
 
@@ -688,41 +674,6 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   an unparseable allele, a Number=A field with the wrong count, a POS past 2³¹ −
   1 under `Int32`;
 - the RFC 0001 checks (labels, 1-based output, nulls).
-
-## What would make this a mistake
-
-- **`end` is wrong often enough to be distrusted.** If rule 5 disagrees with
-  bcftools' `%END` or with tabix overlap on real SV and gVCF data, users will
-  recompute it and the column becomes noise. The fix would be to define `end` as
-  `start + len(REF)` only and leave the rest to a derived column.
-- **Inline sample names cost too much.** If the per-row `sample_id` list is a
-  measurable share of a biobank-scale table even when dictionary-encoded, or if
-  engines fail to keep the dictionary through Parquet and materialize the
-  strings, producers will drop the child and consumers will stop expecting it.
-  Then a separate sample table keyed by position, with the stream carrying only
-  a count, should have been the rule.
-- **Write-back is wanted more than expected.** If users routinely need to
-  rebuild a VCF from a table and the side channel in rule 24 is not there when
-  they do (a Parquet file written by a third party, a stream handed between
-  processes), the header should have been carried in the stream after all, at
-  the cost of a key whose absence is not harmless.
-- **Field-major is the wrong required form.** If the common workload is
-  per-sample filtering and joins, sample-major or long is what people
-  materialize, and every producer carries a transpose that is rarely wanted.
-- **The GT struct is too awkward for SQL.** If users reach for a string GT for
-  every query, decoding bought nothing and a `gt_string` view should have been
-  canonical, the same bet RFC 0006 makes for CIGAR by decoding it.
-- **Non-nullable Flags break concatenation** with tables whose header did not
-  declare the Flag, which then lack the child entirely. Union-by-name with a
-  missing non-nullable column fails in some engines.
-
-## Unresolved questions
-
-1. **Which genotype form is required.** This draft requires field-major. The
-   argument is the tensor roadmap and BCF's layout; the counter-argument is that
-   most prior art (Glow, Exon, BigQuery, duckhts) is sample-major.
-2. **`filter`:** empty list for PASS, or Glow's `["PASS"]`.
-3. **Allele index out of range** (rule 19): error, or kept.
 
 ## Future possibilities
 

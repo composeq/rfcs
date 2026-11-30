@@ -10,6 +10,28 @@ supersedes: [9]
 
 # RFC 0008: Rasterization and resampling
 
+## Motivation
+
+Turning intervals into signal, summarizing signal over regions, and reading
+windows of sequence and signal are among the most common operations in
+genomics, and tools implement them differently. "Binned
+coverage" is a count of overlapping reads in deepTools, a mean depth in mosdepth
+and a sum in `samtools bedcov`, values that differ by about read length over bin
+size. "Mean" divides by the covered bases in some tools and by all bases in
+others. A window that runs off a contig is truncated, padded, dropped or
+rejected depending on the tool, and strand is ignored or handled in
+incompatible ways, so the same BED and FASTA give tensors that differ in width,
+orientation or alignment.
+
+Two problems hide here. The first is how a record becomes intervals: whether a
+deletion is covered, where a read's 5′ end is, whether a mate pair counts once.
+These are choices about what substructure each record contributes to a raster operation.
+This RFC does not rule on this problem: records can be broken up into contributing
+intervals as an upstream operation.
+
+The second problem is how intervals, once chosen, are aggregated over a chosen grid, and how windows are
+read from the result. No engine has a specification for that.
+
 ## Summary
 
 **Rasterization** summarizes a table of intervals, called *members*, over the
@@ -343,247 +365,117 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     padding, so padding that lies past the contig's end in reference coordinates
     appears at the start of an oriented `-` row.
 
-## Motivation
-
-Every member project rasterizes, and no two agree:
-
-- **The same BAM gives different coverage.** bedtools `genomecov` counts a
-  deletion as covered; `samtools depth` does not unless `-J`. mosdepth and
-  `mpileup` count an overlapping mate pair once; `samtools depth` and bedtools
-  count it twice. mosdepth and polars-bio drop flags `0x704` by default;
-  bedtools and deepTools drop nothing; quadrat drops `0xF04`.
-- **"Binned coverage" means three things.** deepTools `bamCoverage` at
-  `binSize > 1` counts reads overlapping a bin; mosdepth `--by` reports the mean
-  per-base depth; `samtools bedcov` reports the sum. They differ by a factor of
-  about read length over bin size.
-- **"Mean" has two denominators.** pyBigWig, pybbi and UCSC `mean` divide by
-  covered bases; UCSC `mean0`, pybigtools `uncovered=0`, CREsted's
-  `target="mean"` and the deepTools/mosdepth pileups divide by all bases.
-- **Tn5 shifts are applied to different ends by different tools.** ArchR and
-  SnapATAC2 use `+4/−5`, quadrat expresses the same intent as
-  `start_shift=4, end_shift=-4`, and chrombpnet's shift detector accepts any
-  pair in `{3,4,5} × {−4,−5,−6}`. Whether the shifted position is `end` or
-  `end − 1` for a reverse read is a known inter-tool ambiguity.
-- **Representations don't round-trip.** polars-bio `depth` stores coverage as
-  `Int16`, which cannot hold a depth above 32,767. quadrat emits boundary
-  deltas, polars-bio emits runs, ArchR emits a sparse tile matrix, and nothing
-  states that these are views of the same signal.
-
-Two problems hide in that list. The first is how an alignment becomes intervals:
-whether a deletion or an intron is covered, where a reverse read's 5′ end is,
-what a Tn5 shift moves, whether a mate pair counts once. Those are choices about
-what a read contributes, they are still being explored (sequence-to-function
-models take one base per read today and may not tomorrow), and an engine makes
-them with the projections and unnests it already has, no kernel required: RFC
-0006 says what a record's span and CIGAR are, and the rest is column arithmetic.
-The second problem is how intervals pile up once chosen, and no engine has that:
-GIQL issue #246 (`RASTERIZE`) has the most developed design and found that three
-query plans produce bit-identical output, but it has no specification to test
-against. This RFC rules the second problem and leaves the first to its callers,
-so that GIQL, quadrat, oxbow and polars-bio can implement one operation and
-check each other.
-
-Slicing, the extraction of sequence and per-base signal at a batch of windows,
-is the input pipeline of every sequence model, and its tools disagree just as
-silently. A window that runs off a contig is truncated by pyfaidx, pysam,
-noodles and kipoiseq, raises an error in pyBigWig, is filled with a sentinel by
-pybbi and GenVarLoader, is dropped by tangermeme, and becomes `""` in Selene.
-Most readers ignore strand. GenVarLoader and gReLU reverse signal along
-position, and bpnet-lite also flips the track axis, which is correct only when
-the tracks are exactly one `+`/`-` pair. Selene pads an out-of-bounds `-` window
-after reverse complementing it, so the padding lands at the wrong end. Two
-projects can read the same BED and FASTA and produce tensors that differ in
-width, orientation or alignment.
-
 ## Rationale and alternatives
 
-**One operation, and where it begins.** A single "pileup" that goes from BAM to
-binned signal hides two choices: what a read contributes, and how a cell
-reduces. An earlier draft of this RFC ruled both, with a section of position
-rules (5′ end, 3′ end, fragment midpoint, span), shifts, a `spliced` flag and a
-mate-counting rule, and it kept growing: deletions needed a knob like introns,
-BED12 blocks and exons needed the same treatment, mosdepth's once-counting
-needed a pairing step. All of it was selecting the sub-intervals of a record
-that count, which an engine does with a projection and an unnest, and none of it
-is agreed on in practice: sequence-to-function models take one base per read
-today, and whether they should train on the full pileup is an open question. So
-the RFC now begins at the member table. The pile-up of intervals is what no
-engine has and what the disagreements in the Motivation showed to need pinning;
-the record's side is RFC 0006's to describe (its span and CIGAR) and the
-caller's to choose from. GIQL #61 proposed the same boundary (a core operator
-with strand, shift and scale as plain SQL around it).
+**The operation begins at the member table.** An earlier draft also ruled how
+alignments become members: position rules, shifts, a `spliced` flag, mate
+counting. It kept growing, every piece of it was a projection an engine can
+already do, and none of it is agreed on in practice. Starting from intervals
+leaves those choices to the caller and pins down the part that every tool
+computes differently.
 
-**Zones and grids instead of kinds of cell.** An earlier draft named four kinds
-of cell (`self`, `reference`, `fixed`, `dense`; then `disjoin`, `grid`,
-`regions`, `windows`). They were points in a smaller space: where a grid lives
-(the contigs, or each interval of a caller's table, taken independently), how a
-zone is cut (its members' disjoin, a width, a count, explicit edges), and how
-the output is laid out (the grid as a table, or a list per zone). Naming the
-axes admits the combinations the names left out, the disjoin within each gene, a
-matrix laid out flat, without a new word, and makes plain the two things the
-names muddled: zonal statistics are a zone table with one cell each, and a
-per-base window table is a zone table at one base per cell, the same rows a
-slice (rule 11) reads off a raster. Map algebra draws the same lines:
-rasterizing onto a lattice is a grid on the contigs, zonal statistics are zones,
-and the disjoin is vector overlay. The by-count grid uses UCSC's integer
-arithmetic because metagenes and matrices need a fixed number of cells per zone
-and no fractional edge, and UCSC's reading of a zero-width cell as its first
-base because a browser zoomed past the lattice wants each base repeated across
-its pixels, not holes; pybbi inherits it from kent and pybigtools does the same.
+**Zones, grids and aggregates instead of kinds of cell.** An earlier draft
+named kinds of cell (`self`, `fixed`, `regions`, `windows`). They were points in
+a smaller space: where a grid lives (the contigs or a zone table), how a zone is
+cut (a disjoin, a width, a count, explicit edges), and what is computed per
+cell. Naming the axes admits combinations the names left out, such as a disjoin
+within each gene, and shows that zonal statistics are a zone table with one cell
+each. The by-count grid uses UCSC's integer arithmetic so that no edge is
+fractional, and reads a zero-width cell as its first base, as kent does, so that
+asking for more cells than bases repeats values instead of leaving holes.
 
-**Rasterize and resample.** An earlier draft listed every aggregate in one table
-with a precondition per row. The preconditions fell into two groups, and the
-groups are the two inputs. A member aggregate is a function of a set of members,
-which any interval table provides, and it is exact on the disjoin because the
-set does not change inside a cell; on a wider cell each member counts once,
-which is what SQL's `GROUP BY` over an overlap join gives and what GIQL and
-deepTools do. A raster statistic reads one value at every base, which only a
-raster provides: two members over the same base give two values, and the RFC
-does not pick which one the mean should use. The caller picks, by rasterizing
-first, and the output of that step is a raster. Keeping the two families apart
-lets an API expose them as two functions with different input contracts,
-`rasterize` for any interval table and `resample` for a raster, where the second
-can check its precondition in the same sweep that computes the result. Map
-algebra makes the same cut: rasterizing a vector layer and resampling a raster
-are different tools that share a grid.
+**Rasterize and resample.** A member aggregate is a function of the set of
+members that overlap a cell, which any interval table provides. A raster
+statistic reads one value at every base, which only a raster provides: where two
+members cover a base, the RFC does not choose which value a mean should use. The
+caller chooses, by rasterizing first. Keeping the two families apart lets an API
+offer them as two functions with different input contracts.
 
 **`value` as a statistic.** The identity is what a raster supports and what a
-slice returns. Naming it as a statistic puts the lossless-versus-lossy
-distinction on the statistic axis, where it belongs, rather than on a kind of
-cell: a window at base resolution with `mean` over overlapping features is a
-summary, and `value` on a grid whose bins lie inside a signal's runs is
-lossless.
+slice returns. Naming it as a statistic puts the difference between lossless
+and lossy output on the statistic, where it belongs, rather than on a kind of
+cell.
 
-**The target column is named, never assumed.** Every tool that reduces a value
-takes the column as a parameter (bedtools `map -c`, pyranges `value_col`, GIQL
-`agg := SUM(v)`), because a BED5 reduces `score`, an alignment table `mapq`, a
-pixel table `count`, and nothing in the data says which. An earlier draft
-required the members to carry a column named `value`, which was RFC 0004's
-single-track convention leaking into every input, and a default of `value` when
-such a column exists would have hidden a parameter in a column name and made a
-signal and a BED behave differently for no stated reason. The caller names it,
-as the caller names the out-of-bounds policy (rule 9). A raster's value columns
-are named the same way (rule 8): a column's type does not say whether it is a
-track, and a signal table may carry attributes beside its tracks.
+**Columns are named, never assumed.** Every tool that reduces a value takes the
+column as a parameter (bedtools `map -c`, pyranges `value_col`), because nothing
+in the data says which column to reduce. The same holds for a raster's value
+columns: a column's type does not say whether it is a track.
 
-**Groups named by the caller.** Several tools split by strand whenever a
-`strand` column is present (pyranges by default), and others never do. Either
-default hides a choice in the presence of a column. Strand is also one case of
-a wider need: a track, a sample or a cell barcode splits a table the same way.
-So the caller names the group columns (rule 2), and nothing is split unless it
-asks.
+**Groups named by the caller.** Some tools split by strand whenever a `strand`
+column is present, and others never do. Either default hides a choice in the
+presence of a column. Strand is also one case of a wider need: a track, a sample
+or a cell barcode splits a table the same way. So the caller names the group
+columns, and nothing is split unless it asks.
 
-**Column names are not this RFC's.** An earlier draft named a pileup's summed
-weight `value` and every other aggregated column by its aggregate, so that a
-one-statistic output was an RFC 0004 run-form table by construction. That tied
-the operation to one schema's column name, which RFC 0004 may itself relax, and
-it ruled out ergonomic choices an API might reasonably make: keeping the input
-column's name, qualifying it with the statistic, or returning one struct per
-column with a field per statistic. What a consumer needs is that a column's
-meaning be readable from its name or its struct field, and that is the API's to
-provide (RFC 0004, Unresolved questions).
+**Output naming is the API's.** An earlier draft named every output column after
+its aggregate. That ruled out reasonable choices an API might make, such as
+keeping the input column's name or returning one struct per column with a field
+per statistic. What a consumer needs is that a column's meaning can be read from
+its name or its struct field.
 
-**Drop counts are the API's to surface, not the stream's.** Rule 3 drops members
-on contigs the caller did not name, and a caller should be able to learn how
-many, so that a wrong contig list does not pass unnoticed. An earlier draft said
-the count SHOULD be reported, which named no place and could not be checked: the
-output has no row for it, and metadata is not the place (RFC 0001 rule 16). How
-an implementation tells its caller is its API's business, as the parameters it
-ran with are: a return value beside the batch, a warning, a manifest entry.
+**Dropped members are the API's to report.** Rule 3 drops members on contigs
+without a length, and a caller should be able to learn how many. The output has
+no place for that count, and metadata is not the place (RFC 0001 rule 16), so
+how to report it is the API's choice.
 
-**Contig lengths from the caller, not the stream (rule 3).** Every grid, every
-clip and every tiling engine needs them, for every query, and none of that work
-is done per batch: an engine takes the lengths once from the index, the header
-or the genome it serves. Putting them in a window's metadata would repeat a fact
-the engine already holds and would not survive the first operation that drops
-metadata (RFC 0001 rules 16 and 17).
+**`mean` and `mean0` both named.** The same word means two things across tools.
+Naming both, as UCSC `bigWigAverageOverBed` does, costs nothing. The six base
+statistics always count covered bases, and every statistic that takes uncovered
+bases as 0 is a function of the six and the cell's width.
 
-**`mean` and `mean0` both named.** The notes found the same word meaning two
-things in seven tools. Naming both after UCSC `bigWigAverageOverBed`, the one
-tool that always reports both, costs nothing. An earlier draft put a parameter
-behind the two names, `uncovered`, taken from pybigtools, which changed what the
-six base statistics counted. That was a rule about an API knob. The six now
-always have their usual meaning, over the covered bases, and every statistic
-that takes uncovered bases as zero is a function of the six and the cell's
-width: `mean0` divides `sum` by the width instead of by `bases_covered`, `min0`
-is `min(min, 0)` when the cell has an uncovered base, and so on. The `0` suffix
-is a naming convention for those, not a rule, and the fills a consumer applies
-afterwards (`composeq:fill`, `composeq:fill_oob`) are a separate matter.
-
-**NaN excluded and counted.** Under IEEE propagation one NaN base makes a whole
-cell's `sum`, `mean`, `min` and `max` NaN at every level of a pyramid above it.
-Excluding NaN from the numeric statistics while counting it (`nan_count`) is
-datashader's semantics (`count()` counts glyphs, `count(col)` counts non-NaN
-values, `sum`/`min`/`max`/`mean` skip NaN), GIS resampling's `skipna`, and
-HiGlass hitile's `nan_count`; the explicit count is what keeps the summary
+**NaN excluded and counted.** Under IEEE rules, one NaN base makes a cell's
+`sum`, `mean`, `min` and `max` NaN, and every cell merged with it. Excluding NaN
+from the statistics while counting it in `nan_count` is what datashader, GIS
+resampling's `skipna` and HiGlass do, and the count keeps the statistics
 mergeable. For the same reason, a cell whose values are all NaN takes the merge
-identities, 0 for the sums and null for `min` and `max`, rather than NaN, which
-would poison any cell it is merged with. Member `sum` is not merged, so it keeps
-NaN for a cell whose members are all NaN: the disjoin raster then records those
-bases as measured but not a number, and resampling counts them in
-`nan_count`.
+identities rather than NaN. Member `sum` is not merged, so it keeps NaN when
+every member is NaN: the disjoin raster then records those bases as measured but
+not a number, and resampling counts them in `nan_count`.
 
-**Float64 accumulation, integer counts allowed.** Summing many `Float32` values
-drifts; summing in `Float64` and narrowing once does not, at negligible cost.
-Integer depth is exact and compact, which is why every depth tool uses it;
-`Int16` is excluded because 32,767 is exceeded routinely at mitochondrial, rDNA
-and amplicon loci.
+**`Float64` sums, integer counts.** Summing many `Float32` values drifts, and
+summing in `Float64` costs little. Integer depth is exact, and `Int16` is
+excluded because depth overflows it at mitochondrial, rDNA and amplicon loci.
 
 **Slicing is resampling.** An earlier draft defined slicing in a separate RFC
-0009, as an operation that selects and never computes. Once resampling had the
-identity statistic `value`, a slice of a signal was resampling under `value` on
-a one-base grid, and the two RFCs described the same computation twice. Treating
-a sequence as a raster with character values, for which `value` is the only
-statistic, extends the same definition to FASTA. What 0009 added beyond that,
-the out-of-bounds policy and orientation, applies to any zone table and now
-lives in rules 9 and 12. Its query echo is dropped: the zone identification that
-RFC 0004 requires already joins a row back to its zone.
+0009. Once resampling had the identity statistic `value`, a slice of a signal
+was resampling under `value` on a one-base grid, and the two RFCs described the
+same computation twice. Treating a sequence as a raster whose values are
+characters extends the same definition to FASTA. The out-of-bounds policy and
+orientation apply to any zone table, so they live in rules 9 and 12.
 
-**A required out-of-bounds policy, not a default.** No single out-of-bounds
-behavior is used by more than a third of the tools surveyed, so any default
-would surprise most users. Three of the five behaviors in the wild (truncate,
-`""`, drop silently) change the output shape without saying so. Requiring the
-caller to choose costs one argument. With the contigs as zones the question
-cannot arise, so the policy is required only for a zone table.
+**A required out-of-bounds policy, not a default.** No out-of-bounds behavior is
+used by more than a third of the tools surveyed, so any default would surprise
+most users, and three of the five behaviors change the output's shape without
+saying so. With the contigs as zones the question cannot arise, so the policy is
+required only for a zone table.
 
-**`N` as the sequence pad.** It is what pyfaidx (`default_seq`), GenVarLoader
-and Selene use, it encodes to all zeros in the usual one-hot, and it is a legal
-FASTA character, so a padded window is still valid sequence. A consumer that
-needs to tell padding from an `N` in the reference compares the zone with the
-contig length.
+**`N` as the sequence pad.** It is what pyfaidx, GenVarLoader and Selene use, it
+encodes to all zeros in the usual one-hot, and a padded window is still valid
+sequence. A consumer that needs to tell padding from an `N` in the reference
+compares the zone with the contig length.
 
-**Orientation reads the zone's own strand.** An earlier draft defined
-orientation as three steps on a `-` row: reverse every list, complement a
-sequence, and swap the two columns of each strand pair. Giving every input a
-`+` track and a `-` track makes these one rule. A `-` zone reads the `-` track
-from 5′ to 3′. For an unstranded signal that track is the same as the `+` track,
-for a stranded signal it is the `-` strand's data, and for a sequence it is the
-Crick strand, the complement of the Watson strand. Reverse complementing is then
-not a special case, and sequence and signal stay aligned, because both are read
-the same way. Orientation happens only when the caller names the attribute that
-holds the strand, for the same reason that grouping by strand does (rule 2).
-An oriented row says so in its `reversed` column (RFC 0004 rule 8), so a reader
-of the output does not need to know what the caller asked for.
+**Orientation reads the zone's own strand.** Giving every input a `+` track and
+a `-` track makes orientation one rule: a `-` zone reads its `-` track from 5′
+to 3′. For an unstranded signal the two tracks are the same, for a stranded
+signal they are the two strands' data, and for a sequence the `-` track is the
+complement. Reverse complementing is then not a special case, and sequence and
+signal stay aligned because both are read the same way. Orientation happens only
+when the caller asks, and an oriented row says so in its `reversed` column (RFC
+0004 rule 8). Padding is placed before orientation, because a window is a span
+of reference coordinates and the strand only decides how it is read; Selene does
+the opposite and misaligns the padding.
 
-Padding is placed before orientation because a window is a span of reference
-coordinates and the strand only decides how it is read out. Selene's ordering is
-the counterexample.
-
-A `-` zone gives the sense track only. Models that predict both strands, such as
-BPNet, also want the antisense track in the same orientation. A caller gets it
-by slicing the opposite track and reversing the rows of `-` zones, which is a
-per-row expression. bpnet-lite instead flips the whole track axis, which
-permutes tasks when there are more than two tracks. An earlier draft carried
-strand pairs as a struct type and swapped them; this RFC needs neither.
+A `-` zone gives the sense track only. A model that predicts both strands, such
+as BPNet, also wants the antisense track in the same orientation; a caller gets
+it by slicing the opposite track and reversing the rows of `-` zones.
 
 **One-hot and centering are transforms.** One-hot encoding is a transform on a
 sequence slice, and centering is a rewrite of the zone table. Neither changes
-what slicing does, and both are left to the caller.
+what slicing does.
 
-**Doing nothing.** Each project keeps its own pileup. GIQL #246 has no oracle
-but bedtools; quadrat's tracks and polars-bio's `depth` cannot be compared
-without reading both codebases; and the `mean`/`mean0` ambiguity continues to
-produce silently different training targets.
+**Doing nothing.** Each project keeps its own pileup and its own slicer, there
+is no oracle to test against but bedtools, and the `mean`/`mean0` ambiguity
+keeps producing different training targets from the same data.
 
 ## Prior art
 
@@ -639,42 +531,35 @@ Checked against source code and specifications on 2026-11-17.
   for missing and out-of-bounds positions: the precedent for RFC 0004's
   `composeq:fill` and `composeq:fill_oob`.
 
-## Migration
+## What would make this a mistake
 
-- **quadrat.** Its `Aggregate` is a derivation of members (position rule,
-  shifts, the record filter) followed by this operation; the derivation stays
-  quadrat's, recorded in its manifest, and the pile-up, the summary and the
-  output names are this RFC's. Its boundary deltas are an intermediate that
-  integrates to this operation's output (see Future possibilities).
-- **polars-bio.** `depth` should emit `chrom, start, end, coverage` 0-based (RFC
-  0001 migration), widen `coverage` to `Int32` or `Int64` with overflow checked,
-  and treat `filter_flag` as the caller's predicate on the members. `coverage`
-  and `count_overlaps` are `bases_covered` and `count` over a zone table and
-  need only the output names.
-- **GIQL.** `RASTERIZE` maps onto the grids and aggregates: its self mode is the
-  contigs cut by the disjoin, `grid := t` is a zone table with one cell each,
-  `bin := N` is `bin_size`; `agg := COUNT(*)` is `count`, `agg := SUM(v)` is
-  `sum`, and `overlap_length` weighting is an overlap-weighted member aggregate
-  this RFC does not name (rule 7). Deriving members from alignments is a
-  projection before `RASTERIZE`, and `COVERAGE(t)` should mean the disjoin of
-  the aligned blocks with `count`. `zeros :=` is rule 10. Chrom sizes become a
-  required input (rule 3).
-- **oxbow.** Its bigWig zoom records already are rule 8's six base statistics
-  over a `bin_size` grid, field for field.
-- **deepTools `computeMatrix`.** Is zone form over its BED as the zone
-  table under `count`, with `bin_size` = its `--binSize` in `reference-point`
-  mode (the point and the flanks are a transform on the zone table) and
-  `bins = n` in `scale-regions` mode; `--skipZeros` is a consumer's filter on
-  the output, and orienting `-` rows is rule 12.
+- **The member table is the wrong place to begin.** If every pileup turns out to
+  need the same derivation of members from alignments, and every implementation
+  writes it, then a shared definition of that step was worth having after all,
+  and the earlier draft's position rules come back as a separate RFC.
+- **`value` as an aggregate confuses more than it unifies.** If the identity is
+  only ever wanted as a slice (rule 11), and slicing is clearer as an operation
+  of its own, then the two should be split again, as an earlier draft did in a
+  separate RFC 0009.
+
+## Unresolved questions
+
+None at present. Whether a sparse `count` output's absent rows mean zero or no
+data was open in an earlier draft; rule 10 settles it: they mean no data, and
+`composeq:fill` says what to fill them with.
+
+Other questions an earlier draft carried (MAPQ 255 in a filter, the Tn5
+arithmetic of particular tools, the `mate_overlap` tie-break, the weight
+column's name, a once-per-fragment count) were each about deriving members from
+alignments, which this RFC no longer rules; they are recorded under Future
+possibilities.
 
 ## Conformance
 
-An implementation runs the fixtures below and compares the `disjoin` output
-against the oracle. The oracle is GIQL #246's `DISJOIN + GROUP BY` plan,
-cross-checked with `bedtools genomecov -bg` over a BED (`disjoin`, `count`) and
-`bedtools map` / `bedtools coverage` (a zone table with one cell each). Each
-fixture is a small BED or bigWig with contig lengths, and the expected output is
-stated as `disjoin` cells.
+An implementation runs the fixtures below and compares its output with the
+expected tables. The `disjoin` and zonal cases are cross-checked against GIQL
+#246's `DISJOIN + GROUP BY` plan and against `bedtools genomecov` and `bedtools
+map`. Each fixture is a small BED, bedGraph or FASTA with contig lengths.
 
 01. **Count versus depth versus means.** Two intervals of length 50 at `start`
     100 and 140 with `bin_size = 100`: bin `[100,200)` has `count = 2` and
@@ -785,29 +670,6 @@ stated as `disjoin` cells.
 20. **Value columns are named.** A run-form signal with tracks `a` and `b`,
     resampled with only `a` named, gives statistics of `a` alone. Resampling
     with no value column named is an error.
-
-## What would make this a mistake
-
-- **The member table is the wrong place to begin.** If every pileup turns out to
-  need the same derivation of members from alignments, and every implementation
-  writes it, then a shared definition of that step was worth having after all,
-  and the earlier draft's position rules come back as a separate RFC.
-- **`value` as an aggregate confuses more than it unifies.** If the identity is
-  only ever wanted as a slice (rule 11), and slicing is clearer as an operation
-  of its own, then the two should be split again, as an earlier draft did in a
-  separate RFC 0009.
-
-## Unresolved questions
-
-None at present. Whether a sparse `count` output's absent rows mean zero or no
-data was open in an earlier draft; rule 10 settles it: they mean no data, and
-`composeq:fill` says what to fill them with.
-
-Other questions an earlier draft carried (MAPQ 255 in a filter, the Tn5
-arithmetic of particular tools, the `mate_overlap` tie-break, the weight
-column's name, a once-per-fragment count) were each about deriving members from
-alignments, which this RFC no longer rules; they are recorded under Future
-possibilities.
 
 ## Future possibilities
 

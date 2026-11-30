@@ -23,6 +23,12 @@ as described in RFC 2119 / RFC 8174, and only in the Specification section.
 
 One paragraph. What is being specified or changed, in plain terms.
 
+## Motivation
+
+State the problem before the solution. What goes wrong today, and for whom?
+Concrete examples (two projects that disagree, a query that gives different
+answers on different engines) are worth more than general arguments.
+
 ## Specification
 
 The normative part. Precise enough that someone could implement it, or write a
@@ -31,12 +37,6 @@ conformance test for it, without reading anything else in this document.
 For a schema RFC, the contract is the Arrow stream. Specify column names, types,
 nullability and the meaning of each field. Leave storage formats (Parquet,
 Lance, Vortex) out of scope.
-
-## Motivation
-
-State the problem before the solution. What goes wrong today, and for whom?
-Concrete examples (two projects that disagree, a query that gives different
-answers on different engines) are worth more than general arguments.
 
 ## Rationale and alternatives
 
@@ -49,16 +49,6 @@ How other projects and standards handled the same problem: what they chose, what
 worked, and what we do differently. Include projects that are no longer active;
 their mistakes are useful too.
 
-## Migration
-
-What happens to existing code and data. Which member projects must change, how
-users notice, and whether there is a deprecation window.
-
-## Conformance
-
-How an implementation shows it complies: test fixtures, expected outputs, and
-the edge cases they cover.
-
 ## What would make this a mistake
 
 The evidence or circumstances that would tell us this RFC was the wrong call.
@@ -66,6 +56,11 @@ The evidence or circumstances that would tell us this RFC was the wrong call.
 ## Unresolved questions
 
 What must be settled during Review, and what can be left to follow-up RFCs.
+
+## Conformance
+
+How an implementation shows it complies: test fixtures, expected outputs, and
+the edge cases they cover.
 
 ## Future possibilities
 

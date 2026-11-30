@@ -22,6 +22,23 @@ This RFC also describes one convention for defining sub-interval structure using
 offsets as in the BED format (`block_starts`, `block_sizes`) and a schema
 mapping of common formats, including BED and bigBed formats.
 
+## Motivation
+
+Intervals are the most common genomic data: peaks, genes, regions of interest,
+the bins of a grid. A base schema is needed not only to accommodate the types of
+records found across various file formats, but to enable much greater
+expressibility than those formats allow. Standard operations also need an
+interval type to start from, whatever source the intervals came from.
+
+For data sourced from common file format sources, a canonical mapping to the
+schema allows projects to agree on columns. Currently, attribute fields have
+different names (UCSC's `thickStart` or `thick_start`) and different types
+(`item_rgb` as three bytes or a string; blocks as lists or comma-joined strings;
+`score` as an unsigned, signed, float or string column). The same data read from
+bigBed and from BED text comes out differently in the same library, and readers
+map autoSql to Arrow in different ways. A query written against one reader's
+output fails on another's.
+
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
@@ -227,34 +244,6 @@ and `u32` positions. Of the record's `rest` string, the first
 remainder is typed by an autoSql definition (rule A6) or kept as `rest` (rule
 A4). bigWig is a signal format; RFC 0004 maps it.
 
-## Motivation
-
-BED is the smallest genomic format and the one every member project reads, so it
-is where the conventions of RFC 0001 are first tested in practice. The prior-art
-survey behind this RFC found that the member projects agree on the first four
-columns and on little else:
-
-- **Later field names.** oxbow, polars-bio and bioframe use UCSC's camelCase
-  (`thickStart`, `itemRgb`, `blockSizes`); Exon and duckhts use `thick_start`,
-  `block_sizes`. A query written for one reader's output fails on another's.
-- **Later field types.** `itemRgb` is a 3-element `UInt8` list in oxbow and a
-  string everywhere else. Blocks are `List<Int64>` in oxbow's BED reader,
-  `List<UInt32>` in its bigBed reader, and comma strings in
-  datafusion-bio-formats, pyranges and duckhts. `score` is `UInt16` (oxbow,
-  datafusion-bio-formats), `Int64` (Exon, pyranges), a double (ADAM) or a string
-  (duckhts, bedtools).
-- **The same file through two paths.** Reading a bigBed with its autoSql in
-  oxbow yields `reserved: UInt32` and `chromStarts` where reading the equivalent
-  BED text yields `itemRgb` and `blockStarts`.
-- **Coordinates.** polars-bio emits 1-based closed BED by default, so a BED file
-  read by polars-bio and by oxbow gives `start` values that differ by one, and
-  only datafusion-bio-formats records which is which.
-- **Extension columns.** oxbow and datafusion-bio-formats both map autoSql to
-  Arrow, with different mappings (`uint` is `UInt32` in one and `UInt64` in the
-  other; arrays are lists in one and raw strings in the other).
-- **Coverage.** datafusion-bio-formats reads BED3–6 and polars-bio BED4; no
-  member project has a narrowPeak preset.
-
 ## Rationale and alternatives
 
 **`snake_case` names rather than UCSC's camelCase.** UCSC names are the source
@@ -284,8 +273,8 @@ call for anyone who wants the count.
 alternatives are a float (rtracklayer, ADAM, and what MACS and bioframe accept)
 or a string (bedtools, duckhts). A float column would accept every file but
 would make the 0–1000 display score, which is the field's defined meaning, look
-like a measurement; a string defers parsing. The rule 11 escape (declare `score`
-as `float`) covers files with float scores without changing the default. `Int64`
+like a measurement; a string defers parsing. Declaring `score` with another type
+(rule A3) covers files with float scores without changing the default. `Int64`
 over `UInt16` because files use negative and large scores, and because `Int64`
 is the position type already recommended by RFC 0001 rule 6.
 
@@ -301,45 +290,43 @@ informative (a score of 0, a feature that is thick throughout). A null would
 destroy the value for the sake of a placeholder that cannot be recognized.
 
 **A minimal type with BED as a mapping.** An earlier draft was organized around
-BED's twelve positional columns, so BED's accidents (column order, `.`, packed
-colors, `blockCount`, the 0–1000 score range, `reserved`) became schema content,
-and a table that was not BED12 had to pretend to be. The interval type is what
-every source of intervals shares: a locus, an optional name, and declared
-attributes. Everything BED-specific is a mapping rule that binds only a producer
-reading BED, as RFC 0002's header rules bind only FASTA and FASTQ readers. Two
-things stay in the type rather than the mapping because they are about
-intervals, not about BED: the distinction between a position attribute and an
-offset attribute (rule 6), which no Arrow type expresses and every coordinate
-conversion needs, and blocks as the representation of a structured locus (rule
-7), which RFC 0001 points at.
+BED's twelve columns, so BED's accidents (column order, `.`, packed colors,
+`blockCount`, the 0–1000 score range) became schema content. The interval type
+is what every source of intervals shares: a locus and declared attributes.
+Everything BED-specific is a mapping rule that binds only a producer reading
+BED. Two things stay in the type because they concern intervals, not BED: the
+difference between a position attribute and an offset attribute (rule 3), which
+every coordinate conversion needs, and blocks as the representation of a
+structured locus (rule 4).
 
-**Attribute columns at the top level.** RFC 0001 rule 13 prefers a nested struct
-so that top-level columns do not depend on the file, and permits the top level
-when the set is fixed by a declaration rather than discovered. BED attributes
-are the second case: their set is declared before the first batch, and no file
-can introduce a colliding name. Nesting `signal_value` under a struct would
-serve no purpose that the declaration does not already serve.
+**Attribute columns at the top level.** RFC 0001 rule 13 nests an open-ended set
+of fields so that a source cannot introduce a name that collides with a core
+column. BED's attributes are not open-ended: they are declared before the first
+batch, by a named set, an autoSql definition or the caller, so nesting
+`signal_value` under a struct would protect against nothing.
 
-**`rest` as one string.** oxbow and datafusion-bio-formats keep one tab-joined
-string, and bigBed stores exactly that. A list with one element per field would
-save a consumer a split, but a consumer that wants fields typed declares them,
-and the one string is lossless by construction, tabs included, at no cost. The
-column exists so that untyped fields are not lost.
+**`rest` as one string.** bigBed stores the remaining fields as one tab-joined
+string, and oxbow and datafusion-bio-formats keep it that way. A list of fields
+would save a split, but a consumer that wants fields typed declares them, and
+the string is lossless as it is.
 
-**narrowPeak `-1` kept.** Every tool surveyed keeps it (rtracklayer, ADAM,
-ENCODE's own definitions). RFC 0001 rule 10 settles this: ENCODE's autoSql
-describes `-1` as a convention, not as a type-level "no value". Turning it to
-null is a derived representation.
+**narrowPeak `-1` kept.** Every tool surveyed keeps it, and ENCODE's autoSql
+describes it as a convention, not a type-level "no value". Under RFC 0001 rule
+10 a placeholder inside the field's domain is kept.
 
-**Tilings as a constraint, not a schema.** A table of uniform bins is an
+**Tilings and disjoins as terms, not schemas.** A table of uniform bins is an
 interval table whose rows satisfy a predicate, and cooler, bioframe `binnify`
-and deepTools all produce it as plain `chrom, start, end`. Naming the constraint
-lets RFC 0008 and RFC 0004 refer to it without a second schema or a `bins` type.
-The last tile is truncated rather than dropped (clodius bigWig tiles) or padded
-(multivec) because truncation is the only choice that keeps `end − start` equal
-to the number of bases a tile covers, which the `mean0` and `coverage_frac`
-statistics of RFC 0008 divide by. Row number as the tile's identity follows from
-the ordering rule, as it does for cooler's implicit bin id.
+and deepTools all produce it as plain `chrom, start, end`. Naming the predicate
+lets RFC 0004 and RFC 0008 refer to it without a second schema. The last tile is
+truncated rather than dropped or padded, because truncation is the only choice
+that keeps `end − start` equal to the number of bases a tile covers, which RFC
+0008's width-based statistics divide by.
+
+**Terms without strand.** Disjointness, tilings and disjoins are defined for a
+plain set of intervals. A stranded table is described by applying them to each
+strand, the same way they apply to each track or sample. Building strand into
+the definitions would make strand the only way to split a table, which RFC 0008
+deliberately avoids (its rule 2).
 
 **Doing nothing.** Each member project keeps its own BED12 names and types,
 narrowPeak stays a user-side column list, and bigBed and BED text continue to
@@ -380,43 +367,33 @@ this RFC follows and departs from:
   attach the reference to the type; RFC 0001's locus extension type (its Future
   possibilities) is the nearest equivalent here.
 
-## Migration
+## What would make this a mistake
 
-- **oxbow:**
+- **Users keep UCSC names.** If most consumers rename `thick_start` back to
+  `thickStart` to match UCSC tables, tutorials and bioframe, the rename bought
+  friction and nothing else.
+- **The declaration requirement is too awkward for BED*n*+*m*.** If the common
+  case is "read this BED file with whatever columns it has" and users find
+  `rest` useless, producers will scan the first lines and invent types anyway,
+  which is what RFC 0001 rule 13 tried to make explicit.
+- **Float scores are common enough** that the integer default errors on a large
+  share of real files, and every reader grows a "score as float" option that
+  becomes the default.
+- **Black for color `0` is wrong** because users want to tell "no color" from
+  black, and the only way left is a writer-side `0` that a reader cannot tell
+  apart from `0,0,0`.
+- **A decoded `-1`** turns out to be what everyone wants, and the schema should
+  have mapped the ENCODE sentinels to null after all.
 
-  - rename `thickStart`, `thickEnd`, `itemRgb`, `blockSizes`, `blockStarts` to
-    the `snake_case` names, and `reserved`/`chromStarts` from autoSql to
-    `item_rgb`/`block_starts`;
-  - emit `Int64` positions and blocks from bigBed (currently `UInt32`), and
-    offer a dictionary `chrom` in a caller-chosen order;
-  - map `.` to null in bigBed `strand` and in non-string attributes, and unpack
-    `reserved` into `item_rgb`;
-  - emit `Int64` for `score`;
-  - drop `block_count` (or keep it as an opt-in extra column);
-  - report errors instead of null for custom numeric values that fail to parse;
-  - add the named attribute sets. Its `strand` `Dictionary<UInt8, Utf8>` is
-    already a conformant physical type (RFC 0001 rule 7) and can stay.
+## Unresolved questions
 
-  These are breaking changes and need a matching version bump.
-
-- **datafusion-bio-formats / polars-bio:**
-
-  - make 0-based half-open the default in polars-bio (RFC 0001's main migration
-    item), labeling `start` only on 1-based output;
-  - `UInt32` positions stay conformant (RFC 0001 rule 6) but cannot hold
-    chromosomes over 4 Gb; `Int64` is recommended;
-  - extend the BED reader past BED6 with the standard columns of rule 10, and
-    parse bigBed arrays into lists;
-  - align the autoSql mapping with rule 16 (currently widened to 64 bits);
-  - replace polars-bio's camelCase `SCHEMAS` names with this RFC's.
-
-- **bioframe / GIQL:** the core columns already match and nothing in either
-  operates on BED12 attributes. bioframe's `SCHEMAS` names for narrowPeak differ
-  from rule 15 and could add an alias.
-
-- **Existing Parquet files** written by oxbow keep camelCase names; a rename is
-  enough for the names, and a consumer reads the positions as canonical (RFC
-  0001 rule 3), which is what oxbow's BED reader writes.
+1. **autoSql integer widths** (rule A6). This draft keeps the declared width;
+   datafusion-bio-formats widens to 64 bits. Should a declared width be kept
+   when it differs between files of the same kind?
+2. **`bedN+M` field names** (rule A5). `field1`…`fieldM`, or UCSC's convention?
+3. **Named-set spelling** (rule A5). `narrowPeak` (ENCODE's) or `narrow_peak`?
+4. **Other UCSC variants** (bedDetail, bedRnaElements). Add them as named sets
+   now, or leave them to callers?
 
 ## Conformance
 
@@ -440,48 +417,19 @@ handling. Fixtures (TBD, to be generated):
   attribute, `""` in a string attribute); `.` in a string attribute (kept)
 - a bigBed built from the BED12 fixture with `bedToBigBed` and no `.as`:
   identical output to the text fixture, up to the `chrom` dictionary; the same
-  with a custom `.as` exercising every row of the rule 16 table
+  with a custom `.as` exercising every row of the rule A6 table
 - a bigBed whose `.as` is `bigNarrowPeak.as`, matching the text narrowPeak
   fixture
-- interval_list with a zero-length interval, read 0-based (`start == end`) and
-  1-based (`start == end + 1`); `.` strand (error)
 - the same BED read in both conventions: `start`, `thick_start` differ by one,
   `end`, `thick_end`, `block_starts` identical
 - a file with no records (zero rows, correct schema); a position past 2³¹ − 1
   (exact in `Int64`)
-- A uniform tiling of a 25-base contig at width 10 gives `[0,10)`, `[10,20)`,
-  `[20,25)`; two contigs give row numbers that continue across them; a table
-  with a gap, an overlap or a padded last row is not a tiling.
-
-## What would make this a mistake
-
-- **Users keep UCSC names.** If most consumers rename `thick_start` back to
-  `thickStart` to match UCSC tables, tutorials and bioframe, the rename bought
-  friction and nothing else.
-- **The declaration requirement is too awkward for BED*n*+*m*.** If the common
-  case is "read this BED file with whatever columns it has" and users find
-  `rest` useless, producers will scan the first lines and invent types anyway,
-  which is what RFC 0001 rule 13 tried to make explicit.
-- **Float scores are common enough** that the integer default errors on a large
-  share of real files, and every reader grows a "score as float" option that
-  becomes the default.
-- **Black for color `0` is wrong** because users want to tell "no color" from
-  black, and the only way left is a writer-side `0` that a reader cannot tell
-  apart from `0,0,0`.
-- **A decoded `-1`** turns out to be what everyone wants, and the schema should
-  have mapped the ENCODE sentinels to null after all.
-
-## Unresolved questions
-
-1. **Packed colors in text** (rule 12). Unpack, as for bigBed `reserved`, or
-   reject in BED text where UCSC's own tools tolerate it?
-2. **autoSql integer widths** (rule 16). This draft keeps the declared width;
-   datafusion-bio-formats widens to 64 bits. Does RFC 0001 rule 13's argument
-   (one width per field) apply when the width is declared in the header?
-3. **`bedN+M` field names** (rule 15). `field1`…`fieldM`, or UCSC's convention?
-4. **Named-set spelling** (rule 15). `narrowPeak` (ENCODE's) or `narrow_peak`?
-5. **Other UCSC variants** (bedDetail, bedRnaElements). Add them as named sets
-   now, or leave them to callers?
+- a uniform tiling of a 25-base contig at width 10 is `[0,10)`, `[10,20)`,
+  `[20,25)`; a table with a gap, an overlap or a padded last row is not a tiling
+- a `+` row and a `-` row over the same bases: the table is not disjoint, but it
+  is disjoint within each strand
+- the disjoin of `[0,10)` and `[5,15)` has the components `[0,5)`, `[5,10)` and
+  `[10,15)`; the disjoin of a disjoint table is the table itself
 
 ## Future possibilities
 

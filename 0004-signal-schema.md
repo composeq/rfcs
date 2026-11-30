@@ -43,6 +43,16 @@ A signal track's values may be measurements, statistics derived from a
 collection of intervals, or a finer raster resampled onto a coarser grid (RFC
 0008).
 
+## Motivation
+
+Genomic signal feeds genome browsers, coverage pipelines and nearly every
+sequence-to-function model. Projects disagree on basic representations, what an
+uncovered base means (NaN, 0, or NA), so the same file gives different
+calculation results on different engines. They disagree on coordinate and value
+types. Every machine-learning loader turns windows into dense arrays with its
+own fill policy. And the UCSC zoom-level summary is shared by every bigWig
+library under different names, with nothing saying how two summaries combine.
+
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
@@ -241,6 +251,11 @@ Each row corresponds to a zone and the tracks that cover it.
     rules 9 and 11 into the null slots, in place when it owns the buffer, and
     then drops the validity bitmap (RFC 0001 rule 12).
 
+    In pyarrow, dropping the bitmap is:
+    `pa.Array.from_buffers(child.type, len(child), [None, values], offset=child.offset)`
+    which reuses the values buffer. The result exports through DLPack without a
+    copy.
+
 ### Metadata
 
 15. Producers SHOULD set `composeq:schema` to the Scope table's value. This RFC
@@ -273,56 +288,22 @@ Each row corresponds to a zone and the tracks that cover it.
     level a table came from and its reduction size are facts about the source
     (0001 rule 16).
 
-## Motivation
-
-Signal is the input to genome browsers, to coverage pipelines and to nearly
-every sequence-to-function model. The surveyed projects agree on the interval
-columns and disagree on everything after them:
-
-- **Missing versus zero.** bigWig has no record for an uncovered base. pyBigWig,
-  HiGlass and pybigtools turn that into NaN; pybbi, rtracklayer, pyrle, D4 and
-  every machine-learning loader turn it into 0; only R's `summary()` and
-  `mcolAsRleList` use a true NA. The same coverage file can be written with zero
-  runs explicit (mosdepth, `bedtools genomecov -bga`) or implicit (`-bg`), and a
-  reader cannot tell which. A mean computed over covered bases and a mean over
-  all bases differ, and tools call both "mean".
-- **Types.** oxbow emits `UInt32` coordinates for bigWig and `Int64` for text
-  bedGraph, `Utf8` chrom for base records and a dictionary for zoom records, and
-  flags every column nullable although none is ever null. polars-bio's pileup
-  uses `contig`/`pos_start`/`pos_end`/`coverage` with `Int16` depth.
-- **Dense arrays.** Every ML loader builds `(windows, length)` or
-  `(windows, tracks, length)` arrays from intervals, each with its own fill
-  policy, and none of that is visible in the data that reaches the model.
-- **Summaries.** The UCSC zoom record is shared by kent, libBigWig, bigtools,
-  pybbi and oxbow, but under three names for its count field, and nothing says
-  how two records combine.
-
-The result is that a query such as "mean signal in this window" gives different
-answers on different engines, and that a table cannot say whether its zeros are
-measurements.
-
 ## Rationale and alternatives
 
-**Runs as the canonical form.** Run form is what every reader emits (oxbow,
-datafusion-bio-formats, pybbi `fetch_intervals`, pybigtools `records`,
-rtracklayer `GRanges`) and what bigtools writes. It loses nothing for
-bedGraph-type sections, and it loses only the section type for fixedStep and
-varStep, which bigtools and libBigWig already discard. A fixedStep row form
-`(chrom, start, step, span, values: List)` would preserve it, but nothing
-surveyed produces or consumes such rows.
+**Runs as the canonical form.** Run form is what every reader emits and what
+bigtools writes. It loses only the section type of fixedStep and variableStep
+data, which bigtools and libBigWig already discard.
 
-**No data as an absent row, not a zero row.** bigWig defines it that way, and a
-reader cannot recover the distinction once zeros are written. The alternative,
-densifying to 0 as rtracklayer, pyrle and D4 do, moves a modeling choice into
-the reader. Requiring producers to keep explicit zero rows (rule 5) costs
-nothing and follows 0001, Scope.
+**No data as an absent row, not a zero row.** bigWig defines it that way, and
+the distinction cannot be recovered once zeros are written. Densifying to 0, as
+rtracklayer, pyrle and D4 do, moves a modeling choice into the reader. Rule 5
+keeps the source's zeros and gaps as the source has them.
 
-**One logical type for integer and float values.** The alternative, a separate
-"count" logical type, would force a schema change when a pipeline normalizes
-depth to CPM. Keeping one type with the integer/float distinction in the
-physical type lets `UNION` work after a cast, while a consumer that cares can
-still read the physical type. `Int16` (polars-bio) is excluded for now because
-it overflows at 32,767× depth, which deep amplicon panels reach.
+**One logical type for integer and float values.** A separate "count" type would
+force a schema change when a pipeline normalizes depth to CPM. With one logical
+type, the integer or float distinction stays in the physical type, where a
+consumer that cares can read it. `Int16` is excluded because depth overflows it
+in deep amplicon panels.
 
 **Zone form is run form grouped by zone.** An earlier draft had four forms, an
 interval form and a summary form, each flat and nested ("dense window" and
@@ -341,84 +322,68 @@ rows, and what the width was is a fact about the producer. The arithmetic for
 equal slices is UCSC's, with floors, so that it round-trips to run form's
 integer cells.
 
-**Null, not NaN, for no data in zone form, filled by the consumer.** Tensor
-loaders use NaN or 0, but either collides with a real value: bigWig can store
-NaN, and 0 is the most common measurement. Null keeps the meaning narrow; a
-consumer writes the declared fill (0001 rule 12) into the null slots at
-hand-off, in place when it owns the buffer, and drops the bitmap. This RFC holds
-the measurements behind that rule, since zone form is where it bites:
+**Null, not NaN, for no data in zone form, filled by the consumer.** NaN and 0
+both collide with real values: bigWig can store NaN, and 0 is the most common
+measurement. Null keeps the meaning narrow, and the consumer writes the declared
+fill into the null slots at hand-off (rule 14). The measurements behind this
+rule, with pyarrow 26.0.1:
 
-- Tested 2026-11-17 and 2026-11-19 with pyarrow 26.0.1. An array containing
-  nulls fails DLPack export. An array whose values buffer holds a fill under
-  each null exports without a copy once the bitmap is dropped
-  (`Array.from_buffers(type, n, [None, values])`).
-- But a fill a producer writes under its nulls does not survive: `filter` and
-  `slice` keep it, `take` and a Parquet round trip overwrite it with 0, and
-  every one of them keeps the `composeq:fill` key. A consumer that trusted the
-  key and dropped the bitmap after a Parquet write would read 0 as data.
-- So an earlier design, in which producers wrote the fill and promised zero-copy
-  hand-off on fresh output, was true only until the first `take` or Parquet
-  write. Writing the fill at hand-off costs one pass over the null slots, which
-  every alternative also paid, and depends on nothing a producer or kernel did.
-  The key survives as advice about what the producer meant by "no data", so that
-  a count track fills with 0 and a signal track with NaN as intended.
+- An array with nulls fails DLPack export. With a fill under each null and the
+  bitmap dropped, it exports without a copy.
+- A fill written by a producer under its nulls does not survive. `filter` and
+  `slice` keep it, but `take` and a Parquet round trip overwrite it with 0, and
+  all of them keep the `composeq:fill` key. A consumer that trusted the key
+  would read 0 as data.
 
-**Out of bounds recovered from coordinates, not a mask.** pybbi and pybigtools
-keep `missing` and `oob` as separate parameters. A second validity bitmap would
-need a non-standard layout; a boolean mask column would double the metadata per
-window. Because the window coordinates and the contig length determine which
-elements are out of bounds exactly, a separate fill value in the buffer is
-enough, and a consumer that needs a mask computes it from three integers per
-row.
+So the fill is written at hand-off, which costs one pass over the null slots and
+depends on nothing a producer or engine did. The key remains as the producer's
+statement of what no data should become: 0 for a count, NaN for a signal.
 
-**No statistics defined here.** An earlier draft fixed a summary form's
-columns as the five UCSC zoom fields, defined them, stated their merge identity,
-and named the derived `mean`, `mean0`, `std` and `coverage`. All of that is true
-and useful, and none of it is a property of the stream. A consumer reads a
-statistic column correctly knowing only that its name names a statistic over the
-row's extent; which statistics exist and how they relate is a kernel's concern,
-and RFC 0008 already defines the same aggregate for rasterization and needs the
-merge identity for pyramids. Keeping one owner avoids two definitions drifting
-apart. A statistic column's name is the consumer's only handle on what it
-holds, and how an API names it is the API's choice (RFC 0008 rule 10). The cost
-is that two producers may name the same statistic differently; see Unresolved
-questions.
+**Out of bounds recovered from coordinates, not a mask.** A second validity
+bitmap would need a non-standard layout, and a mask column would add a list per
+row. The zone's coordinates and the contig length determine exactly which
+elements are out of bounds, so a separate fill is enough, and a consumer that
+needs a mask computes it from three integers.
 
-**Column-major and track-major both allowed.** A table of statistics has two
-things to group by, tracks and statistics, where a table of values has one. This is the genotype
-question of RFC 0005 again (samples and FORMAT fields), and the same answer
-applies: the leaf arrays are identical under either nesting, so allowing both
-costs nothing and lets a track's struct be the single-track summary
-(track-major) or a statistic stack across tracks (column-major). What decides
-between a struct and a `track` column is not the form but whether the tracks
-share a segmentation: zone-form windows always do, statistics over common
-regions do, and run-form tracks rarely do. A disjoined multi-track bedGraph is
-the struct layout of a run-form table whose tracks happen to share rows, not a derived
-representation.
+**No statistics defined here.** Which statistics exist, how they are defined and
+how they merge is an operation's concern, and RFC 0008 defines them for
+rasterization and pyramids. One owner keeps two definitions from drifting apart.
+A consumer reads a statistic column by its name, which the API chooses (RFC 0008
+rule 10); whether that name should be standardized is an open question.
+
+**Wide or tidy.** What decides between one value column per track and a `track`
+column is whether the tracks share their cells. Zone-form windows always do, so
+zone form is wide. Run-form tracks often do not, so run form allows both. A
+table of statistics has two things to group by, tracks and statistics; the leaf
+arrays are the same under either nesting of the struct, so both are allowed.
+
+**Value columns are named, not inferred.** A signal table may carry attributes
+beside its tracks, and a column's type does not say which it is. An operation is
+therefore told which columns are value columns, as RFC 0008 is told its target
+column.
+
+**A `reversed` column for oriented rows.** A row read on the `-` strand lists
+its cells from the zone's end to its start. For cells given by their own
+coordinates, the order could be seen in the data, but for implicit cells, a
+`bin_size` or dense `block_starts`, a reversed row looks exactly like a genomic
+one. A boolean column puts that fact in the data, where RFC 0001 rule 16 wants
+it.
 
 **No tensor layout in the schema.** An earlier draft made a `[L, T]`
-`fixed_shape_tensor` the canonical multi-track zone-form layout, with rules on axis
-order and `permutation`. The extension is an annotation on a `FixedSizeList`:
-nothing in the storage changes with it, every engine reads the numbers without
-it, and the survey found DuckDB drops it and `permutation` is the least
-exercised path in the rest. Rules about an annotation that may not survive the
-first engine boundary are not schema rules. The per-track struct carries the
-track names in the data, which the tensor could not, and a loader that wants a
-tensor stacks the struct's fields (one copy) or reads the annotation when
-present (see Future possibilities).
+`fixed_shape_tensor` the canonical multi-track layout. The extension is an
+annotation on a `FixedSizeList` that changes nothing in storage, and DuckDB
+drops it. Rules about an annotation that may not survive the first engine are
+not schema rules. A struct of tracks carries the track names in the data, which
+the tensor cannot, and a loader stacks its fields with one copy.
 
-**No bin table of its own.** An earlier draft had a fourth schema, a table of
-uniform bins, and a rule making a value column beside it a "bin-aligned" track.
-Both were restatements: the bins are an interval table under a tiling
-constraint, now RFC 0003's Tilings, and a value column beside them is the run
-form (rule 1) whose rows happen to tile the genome. Whether a signal table is
-dense over the genome is a fact a consumer can check, not a form to declare.
-Truncating the last tile rather than dropping (clodius) or padding (multivec) it
-is argued in RFC 0003.
+**No bin table of its own.** A table of uniform bins is an RFC 0003 tiling, and
+a value column beside it is run form whose rows happen to tile the genome.
+Whether a signal table covers the genome is a fact a consumer can check, not a
+form to declare.
 
-**Doing nothing.** oxbow and datafusion-bio-formats would stay compatible on the
-interval columns by accident, and every ML loader would keep its own fill
-policy. Zone form and tables of statistics would be invented once per project.
+**Doing nothing.** Readers would stay compatible on the run columns by accident,
+every loader would keep its own fill policy, and zone form would be invented
+once per project.
 
 ## Prior art
 
@@ -437,11 +402,12 @@ precedents, by form:
   every ML loader via `nan_to_num`. NA: R `summary(defaultValue=NA)` and
   `mcolAsRleList`. Out of bounds as a separate state: pybbi `oob`, pybigtools
   `oob`, CREsted (NaN for absent chromosomes).
-- **Zone form (windows).** Basenji/Enformer `(positions, targets)` float16; Janggu
-  `(N, length, strand, condition)`; tangermeme and gReLU `(n, tracks, length)`;
-  GenVarLoader `(regions, samples, tracks, length)`, densified from intervals at
-  load time by painting onto zeros; pbzarr `(position, sample)` with a per-track
-  fill value. pyarrow 26 adds DLPack export of `FixedShapeTensorArray`.
+- **Zone form (windows).** Basenji/Enformer `(positions, targets)` float16;
+  Janggu `(N, length, strand, condition)`; tangermeme and gReLU
+  `(n, tracks, length)`; GenVarLoader `(regions, samples, tracks, length)`,
+  densified from intervals at load time by painting onto zeros; pbzarr
+  `(position, sample)` with a per-track fill value. pyarrow 26 adds DLPack
+  export of `FixedShapeTensorArray`.
 - **Summaries.** kent `bbiSummaryElement` (`validCount`, doubles), bigtools
   `Summary` (`bases_covered`, f64), pybbi `fetch_summaries` (`validCount`),
   oxbow zoom records (`bases_covered`, `Float64`), R `summary()` types. HiGlass
@@ -458,96 +424,6 @@ precedents, by form:
 What this RFC does differently: null rather than NaN or 0 for no data, a
 declared fill the consumer applies, out-of-bounds as a distinct fill, and
 statistics left to RFC 0008.
-
-## Migration
-
-- **oxbow:**
-
-  - bigWig base records: emit `Int64` for `start`/`end` instead of `UInt32`
-    (recommended by RFC 0001 rule 6); emit `chrom` as a dictionary over the
-    chromosome tree, as the zoom scanner already does; flag `chrom`, `start`,
-    `end`, `value` non-nullable; set `composeq:schema` and expose the chromosome
-    tree out of band.
-  - Zoom records: `bases_covered` already matches; change it from `UInt64` to
-    `Int64`; flag all columns except `min`/`max` non-nullable; expose the
-    reduction level out of band rather than in metadata; make `start`/`end`
-    `Int64`.
-  - Text bedGraph through the BED reader already uses `Int64` and `Float32`; add
-    the `composeq:base` labels and keep `Float32` (rule 4).
-  - Remove or align the legacy `Field::Value` → `Float64` mapping.
-  - `coords="11"` output stays available as the labeled alternative (0001 rule
-    4).
-
-  These are breaking changes and need a matching version bump.
-
-- **datafusion-bio-formats / polars-bio:**
-
-  - bigWig: `UInt32` coordinates and `Utf8` chrom are accepted (0001 rules 6–7)
-    but `Int64` and a dictionary are recommended; add metadata and non-nullable
-    flags; add a zoom-level table provider producing run form (rule 18).
-  - `depth()` pileup: rename `contig`/`pos_start`/`pos_end`/`coverage` to
-    `chrom`/`start`/`end`/`value`, and widen `Int16` to `Int32` or `Int64`.
-
-- **pybbi, pybigtools:** not Arrow producers; unaffected, except that any Arrow
-  export they add should use RFC 0008's names for summary statistics.
-
-- **Existing Parquet files** written by either Arrow producer are run form
-  already, up to physical types that 0001 rules 6–7 treat as equivalent. They
-  lack the metadata keys and cannot be labeled after the fact.
-
-## Conformance
-
-The suite provides inputs and expected Arrow IPC outputs. Fixtures:
-
-- **bedGraph with gaps:** three rows with uncovered bases between them; output
-  has exactly three rows and no zero rows. The same file with explicit zero rows
-  (`-bga` style) keeps them, and the two outputs differ.
-- **fixedStep:** a section with `start=1 step=10 span=5` and four values gives
-  rows `[0,5) [10,15) [20,25) [30,35)`; a section with `span` equal to `step`
-  and two equal adjacent values gives two rows, not one.
-- **variableStep:** positions `1, 100` with `span=3` give `[0,3)` and
-  `[99,102)`; `span > step` is reported as an error (TBD).
-- **bigWig with all three section types** gives the same table as the bedGraph
-  the file was built from, after casting `chrom` to `Utf8`.
-- **Integer source:** a mosdepth per-base file read with the integer option
-  gives `Int64` values and keeps its zero runs; read without it gives `Float32`
-  values that are equal after casting.
-- **NaN versus no data:** a bedGraph containing a `nan` value and a gap; the
-  run-form output has a non-null NaN row; the zone-form output has a non-null
-  NaN element and a null element; `composeq:fill` names the fill for the null.
-- **Zone form from runs:** a window over the gap fixture; each element
-  equals the covering row's value, a covered 0 is non-null, each uncovered base
-  is null; after the consumer writes `composeq:fill` into the null slots and
-  drops the bitmap, the array exports through DLPack.
-- **Window at the contig end:** a window of length *L* starting *L*/2 before the
-  contig end; the last *L*/2 elements are null, `composeq:fill_oob` names their
-  fill, and `end` exceeds the contig length.
-- **Statistics in zone form:** 10-base cells with columns `mean` and `mean0`
-  (as RFC 0008 defines them) over a cell half covered at value 2: `mean` 2.0,
-  `mean0` 1.0; an all-uncovered cell gives null under `mean` and 0 under
-  `mean0`; the cells follow from `start`, `end` and *L* alone.
-- **Cells recovered or carried:** a window `[0,25)` with *L* = 4 has cells
-  `[0,6) [6,12) [12,18) [18,25)` from the row alone; the same window cut at
-  width 10 carries `bin_size = 10`, or `block_starts = [0,10,20]`. A sparse row
-  over `[100,200)` with runs `[110,120)` and `[150,160)` carries
-  `starts = [110,150]` and `ends = [120,160]`, or `block_starts = [10,50]` and
-  `block_sizes = [10,10]`, and the positions between them are gaps.
-- **Implode and explode:** a run-form table over a zone table, grouped by its
-  zone key in cell order, equals the zone-form table of the same query, and that
-  table exploded equals the run-form one.
-- **Reversed row:** a zone-form row with `reversed` true and every list reversed
-  decodes to the same cells and values as the genomic row.
-- **Zoom row mapping:** a bigWig zoom record maps to a run whose value columns
-  are named by RFC 0008's statistics, `bases_covered` as `Int64` and the others
-  widened to `Float64`; the merge identity itself is RFC
-  0008's to test.
-- **Multi-track tidy:** two bedGraphs with different breakpoints combined with a
-  dictionary `track` column, with no metadata beyond RFC 0001's keys.
-- **Multi-track zone form:** the same two tracks as a struct of two `values`
-  lists; the leaf buffers equal the single-track tables' buffers.
-- **RFC 0001 checks** (labels, both coordinate conventions, non-nullable columns
-  flagged nullable accepted, `composeq:fill` read correctly with the key
-  removed) for every form.
 
 ## What would make this a mistake
 
@@ -581,25 +457,81 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
 3. **Out-of-band track facts.** What a producer exposes beside a multi-track
    stream (source, units, description), and in what shape (0001 rule 16).
 
-4. **Statistic names.** RFC 0008 names its statistics but leaves column names
-   to the API (its rule 10). Should a value column that holds an RFC 0008
-   statistic be named after it, so that a reader of a table of statistics knows
-   what each column holds?
+4. **Statistic names.** RFC 0008 names its statistics but leaves column names to
+   the API (its rule 10). Should a value column that holds an RFC 0008 statistic
+   be named after it, so that a reader of a table of statistics knows what each
+   column holds?
 
 5. **Out of bounds depends on the contig length.** Rule 11 lets a consumer tell
    an out-of-bounds null from a no-data null only by comparing the window to the
-   contig length, which the stream does not carry (0001 rule 17). A fact needed to read values belongs in the data.
-   Options: carry the contig length, or the number of out-of-bounds elements at
-   each end, as a column of zone form; or accept that the two kinds of
-   null merge for a consumer without the length and say so. Deferred.
+   contig length, which the stream does not carry (0001 rule 17). A fact needed
+   to read values belongs in the data. Options: carry the contig length, or the
+   number of out-of-bounds elements at each end, as a column of zone form; or
+   accept that the two kinds of null merge for a consumer without the length and
+   say so. Deferred.
+
+## Conformance
+
+The suite provides inputs and expected Arrow IPC outputs. Fixtures:
+
+- **bedGraph with gaps:** three rows with uncovered bases between them; output
+  has exactly three rows and no zero rows. The same file with explicit zero rows
+  (`-bga` style) keeps them, and the two outputs differ.
+- **fixedStep:** a section with `start=1 step=10 span=5` and four values gives
+  rows `[0,5) [10,15) [20,25) [30,35)`; a section with `span` equal to `step`
+  and two equal adjacent values gives two rows, not one.
+- **variableStep:** positions `1, 100` with `span=3` give `[0,3)` and
+  `[99,102)`; `span > step` is reported as an error.
+- **bigWig with all three section types** gives the same table as the bedGraph
+  the file was built from, after casting `chrom` to `Utf8`.
+- **Integer source:** a mosdepth per-base file read with the integer option
+  gives `Int64` values and keeps its zero runs; read without it gives `Float32`
+  values that are equal after casting.
+- **NaN versus no data:** a bedGraph containing a `nan` value and a gap; the
+  run-form output has a non-null NaN row; the zone-form output has a non-null
+  NaN element and a null element; `composeq:fill` names the fill for the null.
+- **Zone form from runs:** a window over the gap fixture; each element equals
+  the covering row's value, a covered 0 is non-null, each uncovered base is
+  null; after the consumer writes `composeq:fill` into the null slots and drops
+  the bitmap, the array exports through DLPack.
+- **Window at the contig end:** a window of length *L* starting *L*/2 before the
+  contig end; the last *L*/2 elements are null, `composeq:fill_oob` names their
+  fill, and `end` exceeds the contig length.
+- **Statistics in zone form:** 10-base cells with columns `mean` and `mean0` (as
+  RFC 0008 defines them) over a cell half covered at value 2: `mean` 2.0,
+  `mean0` 1.0; an all-uncovered cell gives null under `mean` and 0 under
+  `mean0`; the cells follow from `start`, `end` and *L* alone.
+- **Cells recovered or carried:** a window `[0,25)` with *L* = 4 has cells
+  `[0,6) [6,12) [12,18) [18,25)` from the row alone; the same window cut at
+  width 10 carries `bin_size = 10`, or `block_starts = [0,10,20]`. A sparse row
+  over `[100,200)` with runs `[110,120)` and `[150,160)` carries
+  `starts = [110,150]` and `ends = [120,160]`, or `block_starts = [10,50]` and
+  `block_sizes = [10,10]`, and the positions between them are gaps.
+- **Implode and explode:** a run-form table over a zone table, grouped by its
+  zone key in cell order, equals the zone-form table of the same query, and that
+  table exploded equals the run-form one.
+- **Reversed row:** a zone-form row with `reversed` true and every list reversed
+  decodes to the same cells and values as the genomic row.
+- **Zoom row mapping:** a bigWig zoom record maps to a run whose value columns
+  are named by RFC 0008's statistics, `bases_covered` as `Int64` and the others
+  widened to `Float64`; the merge identity itself is RFC 0008's to test.
+- **Attributes beside tracks:** a run-form table with a string `name` column
+  beside its value column is valid; `name` is an attribute, not a track.
+- **Multi-track tidy:** two bedGraphs with different breakpoints combined with a
+  dictionary `track` column, with no metadata beyond RFC 0001's keys.
+- **Multi-track zone form:** the same two tracks as a struct of two `values`
+  lists; the leaf buffers equal the single-track tables' buffers.
+- **RFC 0001 checks** (labels, both coordinate conventions, non-nullable columns
+  flagged nullable accepted, `composeq:fill` read correctly with the key
+  removed) for every form.
 
 ## Future possibilities
 
-- **Tensor annotations.** A multi-track zone-form column may be
-  stored as one `FixedSizeList<T>[L·T]` annotated `arrow.fixed_shape_tensor`
-  with `shape = [L, T]` and `dim_names = ["position", "track"]`, the storage
-  that pyarrow 26 exports through DLPack without a copy. The survey found stores
-  put tracks last (multivec, Basenji/Enformer, Janggu) and PyTorch loaders put
+- **Tensor annotations.** A multi-track zone-form column may be stored as one
+  `FixedSizeList<T>[L·T]` annotated `arrow.fixed_shape_tensor` with
+  `shape = [L, T]` and `dim_names = ["position", "track"]`, the storage that
+  pyarrow 26 exports through DLPack without a copy. The survey found stores put
+  tracks last (multivec, Basenji/Enformer, Janggu) and PyTorch loaders put
   tracks first (tangermeme, gReLU, GenVarLoader); the extension's `permutation`
   records either. It is an annotation, so nothing in this RFC changes when it is
   used; what would make it worth specifying is engine support for the annotation
@@ -615,19 +547,19 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
   orients.
 - **Run-end encoding.** Arrow's `RunEndEncoded` layout, Bioconductor's `Rle`
   with ends instead of lengths, would make a per-base table
-  `(chrom, pos, value)` or a tiled interval table as compact as run form
-  while keeping it indexable by position. It is a layout, not an extension
-  type, so an engine without it cannot read the buffers at all. As of 2026-11
-  arrow-rs, pyarrow, DuckDB (import only) and nanoarrow have it, Polars rejects
-  it, Parquet cannot store it (arrow-rs expands it, pyarrow has no mapping) and
+  `(chrom, pos, value)` or a tiled interval table as compact as run form while
+  keeping it indexable by position. It is a layout, not an extension type, so an
+  engine without it cannot read the buffers at all. As of 2026-11 arrow-rs,
+  pyarrow, DuckDB (import only) and nanoarrow have it, Polars rejects it,
+  Parquet cannot store it (arrow-rs expands it, pyarrow has no mapping) and
   arrow-js lacks it. Nothing in this RFC changes when it is used, since an
-  encoded column decodes to exactly the column it stands for; it becomes
-  worth offering once the engines that member projects run on accept it.
+  encoded column decodes to exactly the column it stands for; it becomes worth
+  offering once the engines that member projects run on accept it.
 - **Pyramids** as a table of statistic rows keyed by `bin_size`, modeled on
   `.mcool` and multivec resolutions, built by repeated application of RFC 0008's
   merge identity.
-- **Pileup and coverage** as run form from alignments: RFC 0008 piles
-  up the intervals once chosen, and which of a read's bases count is the
-  caller's derivation, not yet ruled anywhere.
+- **Pileup and coverage** as run form from alignments: RFC 0008 piles up the
+  intervals once chosen, and which of a read's bases count is the caller's
+  derivation, not yet ruled anywhere.
 - **Signal written back** to bigWig through bigtools, which writes bedGraph
   sections and `Float32`, so integer values must be cast and precision noted.

@@ -32,6 +32,18 @@ We define the conventions shared by CompoSeq schema RFCs. They are:
 
 The contract, as in every CompoSeq schema, is the Arrow stream.
 
+## Motivation
+
+Every CompoSeq schema answers the same questions: what to call the columns that
+locate a record, which coordinate convention its positions use, which Arrow
+types and data structures carry them, what null means, and how to hold fields
+that vary from source to source. Member projects show drift today: naming the
+reference sequence `rname`, `seqid` or `chrom` depending on the format, using
+different integer types for positions. defaulting to 0- or 1-based output.
+Several readers turn a value they cannot parse into null, which then reads as
+absent. SAM tags alone are represented six different ways. This RFC answers the
+shared questions once, so that each schema RFC can cite the answers.
+
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
@@ -198,14 +210,14 @@ parent.
     producer MAY end a batch early, and consumers MUST NOT assume every batch
     before the last is full. A stream MAY be a projection of a schema's columns
     and MAY carry extra columns under names the schema does not define, so
-    consumers MUST look columns up by name, not position. When a schema RFC
-    says a producer MUST emit a column, it describes the full table. A consumer
-    MAY request a projection that leaves out required columns; the producer
-    then MUST return exactly the requested columns, and the projected table is
-    still conforming. Consumers MUST NOT
-    depend on the name of a list's child field. Producers SHOULD set each
-    field's `nullable` flag to match the schema RFC's table, and consumers MUST
-    NOT reject a schema only because a column's flag differs from the RFC.
+    consumers MUST look columns up by name, not position. When a schema RFC says
+    a producer MUST emit a column, it describes the full table. A consumer MAY
+    request a projection that leaves out required columns; the producer then
+    MUST return exactly the requested columns, and the projected table is still
+    conforming. Consumers MUST NOT depend on the name of a list's child field.
+    Producers SHOULD set each field's `nullable` flag to match the schema RFC's
+    table, and consumers MUST NOT reject a schema only because a column's flag
+    differs from the RFC.
 
 16. **Metadata.** Arrow metadata is unreliable: it is dropped by Polars and
     DuckDB on import and by DataFusion on Parquet read. Therefore Arrow metadata
@@ -231,154 +243,86 @@ parent.
 
 17. **Contig lengths.** Some operations and checks need the length of each
     contig: a grid laid on whole contigs, or a test for whether an interval
-    extends past its contig. The lengths are a side channel (rule 16): a list
-    of `chrom` names with their lengths, taken from the caller or from a
-    source's header or index (a FASTA index, a bigWig or SAM header). They are
-    not carried in the stream or its metadata. An RFC that needs them cites
-    this rule.
-
-## Motivation
-
-The prior-art surveys for alignments, variants, annotations, intervals and
-signal found that most of the hard choices in each schema are the same choice,
-made once per format. The member projects make that choice differently today:
-
-- **Locus columns.** oxbow calls the reference sequence `rname` in alignments,
-  `seqid` in GFF and `chrom` in BED and VCF. datafusion-bio-formats calls it
-  `chrom` everywhere.
-- **Coordinates.**
-  - oxbow and polars-bio default to 1-based output, polars-bio even for BED. The
-    datafusion-bio-formats Rust library defaults to 0-based.
-  - Only datafusion-bio-formats records the choice in the data, and as a single
-    boolean. A Parquet file written by the other readers doesn't say which
-    convention its positions use.
-- **Position types.** oxbow uses `Int32` for alignments and GFF, `Int64` for BED
-  and bedGraph, and `UInt32` for bigWig and bigBed.
-- **Null.** Several readers turn a value they cannot parse into null, which is
-  indistinguishable from a value that was absent in the source. Examples: oxbow
-  for VCF INFO values, SAM tags and GFF attributes, and duckhts for type
-  mismatches.
-- **Columns that vary from source to source.** SAM tags alone are represented
-  six ways across projects: a struct of declared tags, top-level columns, a map
-  of strings, a list of pairs, a joined string, and a typed union.
+    extends past its contig. The lengths are a side channel (rule 16): a list of
+    `chrom` names with their lengths, taken from the caller or from a source's
+    header or index (a FASTA index, a bigWig or SAM header). They are not
+    carried in the stream or its metadata. An RFC that needs them cites this
+    rule.
 
 ## Rationale and alternatives
 
-**0-based half-open as the canonical form.**
+**0-based half-open as the canonical form.** It is the only convention in which
+`end − start` is the length and adjacent intervals share a boundary, which grids
+and slices need. BED, UCSC, bigWig, bedtools, GA4GH and pysam use it. The
+alternative, 1-based closed, is what SAM, VCF and GFF text use; rule 4 keeps it
+available as labeled output.
 
-- BEDv1, UCSC, bigWig, bedtools, VRS (interresidue coordinates), ADAM, GA4GH,
-  pysam and GIQL's internal representation all use it.
-- It is the only convention in which `end - start` is the length, and in which
-  adjacent intervals share a boundary. Slicing and rasterization kernels need
-  both properties.
+**1-based output is labeled and never stored.** An unlabeled column is
+canonical, so only 1-based output needs a mark, and only on starts and single
+positions, because `end` is the same number either way. The label is lost at the
+first engine that drops field metadata (Polars and DuckDB drop it on import), so
+1-based output is safe only at the point the caller asked for it. Forbidding it
+in stored files means that data which outlives an engine is canonical. Dropping
+1-based output altogether would lose oxbow's `coords="11"`, which its users rely
+on.
 
-The alternative is 1-based closed. It is what SAM, VCF and GFF text use, and
-what users of those formats read. Rule 4 keeps it available as a labeled output.
+**`end`, although it is a reserved word.** `end` has to be quoted in DuckDB and
+often in DataFusion. The alternatives (`stop`, `end_pos`) would break the one
+locus convention the member projects already share.
 
-**1-based output exists, is labeled, and is not for storage.** An earlier draft
-labeled every position column with its index base (`"0"` or `"1"`) and required
-consumers that combine inputs to check the labels. Both were more than the
-mission needs. Since an unlabeled column is canonical, a `"0"` label carries no
-information; only 1-based output needs a mark, and only on `start` and `pos`,
-because `end` is the same number either way. And no consumer can be required to
-check a label that Polars and DuckDB drop on import (tested 2026-11-17 with
-pyarrow 26.0.1, Polars 2.1.0, DuckDB 2.0.0, DataFusion 55.0.0: only pyarrow and
-DataFusion keep field metadata, and both lose it on some operation). So rule 4
-says what 1-based output is for, a caller's own query echo, and forbids storing
-it: the data that survives engines is canonical by construction. The
-alternative, no 1-based output at all, would lose oxbow's `coords="11"`, which
-its users rely on; the cost of keeping it is one key and one MUST NOT.
+**One set of locus names.** A region filter, a tile cache or a containment test
+written against `chrom`, `start` and `end` then serves every schema, with no
+code for each format. That is why rule 1 fixes the names rather than
+recommending them.
 
-**`end` despite being a reserved word.** `end` must be quoted in DuckDB SQL and
-often in DataFusion (`SELECT "end"`), which is a cost every query on these
-schemas pays. The alternatives (`stop`, `end_pos`) would break the one locus
-convention the member projects already share (bioframe, polars-bio, GIQL,
-oxbow), and the transpilers already quote it.
-
-**One locus convention, so that engines need no per-format code.** A region
-filter, a tile cache or a containment check written against `chrom`, `start` and
-`end` serves every schema built on this RFC. One predicate
-(`end > s AND start < e`, with `start >= a` to assign a record to the tile it
-starts in) answered region queries over alignments, signal, intervals, features
-and variants in a browser engine built on these schemas (2026-11-23), with no
-format-specific code. That is what rule 1 fixing the names, rather than
-recommending them, is for.
-
-**`Int64` recommended, all three integer types accepted.**
-
-- Producers use all three today.
-- `UInt32` cannot represent negative distances or a `-1` placeholder.
-- `Int32` cannot address chromosomes longer than 2 Gb, which RFC 0002 notes
-  exist.
-- Accepting all three, as RFC 0002 does for its string types, avoids casts at
-  the boundary between producers.
+**`Int64` recommended, three integer types accepted.** Producers use all three
+today. `UInt32` cannot hold a negative distance or a `-1` placeholder, and
+`Int32` cannot address chromosomes longer than 2 Gb. Accepting all three avoids
+casts at the boundary between producers.
 
 **`?` kept distinct from null in `strand`.** GFF3 defines `?` as "relevant but
-unknown" and `.` as "not stranded"; the two say different things, and keeping
-them apart costs a producer nothing. `?` is rare in practice, which is a reason
-not to say more about it, not a reason to lose it.
+unknown" and `.` as "not stranded". Keeping them apart costs nothing.
 
-**Null for no data, filled by the consumer at hand-off.** NaN would hand off to
-tensor libraries directly but cannot be told from a computed NaN; null keeps the
-meaning narrow but DLPack rejects arrays with nulls. An earlier draft had
-producers write a fill under their nulls and promised zero-copy hand-off; `take`
-and a Parquet round trip overwrite that fill with 0 while keeping the key, so
-the promise held only for fresh output. Writing the fill at hand-off costs one
-pass over the null slots, which the producer-written fill also paid, and depends
-on nothing a producer or kernel did. The measurements behind this (which pyarrow
-operations keep a fill under nulls and which replace it) are recorded with the
-signal schema's dense form, the column this bites.
+**Null for no data, filled by the consumer at hand-off.** NaN would go straight
+to a tensor library but cannot be told from a computed NaN. Null keeps the
+meaning narrow, but DLPack rejects arrays with nulls. A fill written by the
+producer under its nulls does not survive `take` or a Parquet round trip, which
+overwrite it with 0. So the consumer writes the fill when it hands the column
+over; RFC 0004's Rationale records the measurements.
 
-**Dictionary order is the caller's.** Dictionary encoding is cheap and, in
-engines that keep Arrow dictionaries (pyarrow, arrow-rs; Polars re-encodes and
-DuckDB decodes), makes `chrom` comparable across tables without recoding when
-their dictionaries agree. They agree only if the order comes from somewhere the
-tables share (a contig list the caller supplies) rather than from each source's
-own header.
+**Dictionary order is the caller's.** Two tables can compare dictionary-encoded
+`chrom` columns without recoding only when their dictionaries agree, and they
+agree only when the order comes from something both share, such as a contig list
+the caller supplies.
 
-**A declaration, not a discovery mechanism.** An earlier draft told producers
-where a declaration comes from (a header, the caller, or a scan whose result
-must be shown) and required a lossless catch-all for everything undeclared.
-Neither changes the stream. How a producer learns the set of fields is an API
-question, and oxbow already answers it three ways (a caller's declaration, a
-sniff of a fixed number of rows, a VCF header read by default); what the stream
-needs is only that the set is fixed before the first batch, that an absent field
-is null, and that a misfit value is an error. Those three are what let a caller
-project one tag declaration onto many sources. The catch-all is likewise one
-more thing a declaration can ask for: `bed5+` is a declaration whose last field
-is "the rest, as text." The schema RFC fixes its shape so that two producers'
-remainders agree, and leaves whether to offer it to the producer. The surveys'
-warning stands as advice: a catch-all that stringifies typed values (Google
-Genomics, ADAM) loses `H` from `B`, so the shape should keep the source's type
-text. Nesting the declared fields keeps the top level the same for every stream
-and avoids a tag or INFO key colliding with a core column; a set the format
-itself fixes (BED) cannot collide, so it may be flat.
+**A declaration, not a discovery mechanism.** How a producer learns which
+variable columns to emit (from the caller, a header, or a scan) is a question
+for its API. What the stream needs is that the set is fixed before the first
+batch, that an absent field is null, and that a value that does not fit is an
+error. Nesting an open-ended set in one struct keeps the top level the same for
+every stream and stops a tag or INFO key from colliding with a core column.
 
-**Source facts out of band, not in metadata.** A header in a metadata key harms
-no consumer that ignores it, but it promises what metadata cannot keep: the
-header survives IPC and nothing else, so a tool that reads it works on fresh
-output and fails after the first engine. A side channel makes the dependency
-visible, and keeps the stream's metadata small enough that dropping it costs
-nothing.
+**One rule for remainder columns.** The schema RFCs shape their remainders after
+their formats: a string for BED, maps for SAM tags and INFO keys, a list of
+pairs for GFF attributes. What they share is rule 13: a remainder holds nothing
+a declared column holds, is never null, and is named after what it completes.
+Left to each RFC, the names drifted four ways.
 
-**One rule for catch-alls.** The schema RFCs each shaped their catch-all after
-the format: one string of remaining fields for BED, maps for SAM tags and INFO
-keys, a list of pairs for GFF attributes whose keys repeat. What they share is
-rule 13's: a remainder, so that nothing is in the stream twice; never null,
-since "nothing undeclared" is a value and not an absence; and a name that says
-which declared struct it completes. An earlier draft left the names to each RFC,
-and they drifted four ways.
+**Source facts and contig lengths out of band.** A header stored in metadata
+survives IPC and little else, so a tool that depends on it works on fresh output
+and fails after the first engine. A side channel makes the dependency visible.
+Contig lengths (rule 17) are the side-channel fact that operations need most
+often, so they get a rule of their own.
 
-**Natural values (Scope).** RFC 0002 already decodes Phred+33 quality strings
-into integers. The cost is decoding work in producers, plus a commitment about
-meaning: qualities are integers. The gain is that no schema RFC has to define
-codecs. The boundary (no outside context, no full pass, no choice) keeps the
-principle from absorbing representations that depend on context.
+**Natural values (Scope).** RFC 0002 decodes Phred+33 quality strings into
+integers. Producers do the decoding once, and no schema has to define a codec.
+The boundary (no outside context, no full pass, no choice) keeps the principle
+from absorbing representations that depend on context.
 
 **Doing nothing.** Each schema RFC would settle these questions for its own
-formats. The surveys show what that produces: the same member project with three
-position types, two names for `chrom`, and coordinate conventions that are not
-recorded anywhere.
+formats, and the result is what the surveys found: one project with three
+position types, two names for `chrom`, and coordinate conventions recorded
+nowhere.
 
 ## Prior art
 
@@ -412,35 +356,22 @@ themselves:
   - GeoArrow puts the coordinate reference system in extension metadata.
   - GeoParquet names a table's geometry columns in table-level metadata.
 
-## Migration
+## What would make this a mistake
 
-- **oxbow:**
+- **Users need 1-based output often enough** that producers carry two code paths
+  forever, and 1-based data ends up stored despite rule 4.
+- **The fill at hand-off turns out to cost what it was meant to save**, for
+  example because consumers rarely own the buffer and always copy; then the key
+  is advice nobody acts on, and NaN for no data would have been simpler.
+- **Requiring a declaration up front** makes common workflows (read a BAM, look
+  at its tags) so awkward that producers grow the schema as they go, and no two
+  streams of the same source agree.
 
-  - rename `rname` (alignments) and `seqid` (GFF) to `chrom`, and the alignment
-    position columns to `start`/`end`;
-  - make 0-based half-open the default for SAM, VCF and GFF, keeping
-    `coords="11"` as the labeled alternative;
-  - set `composeq:base` only on 1-based output;
-  - emit `Int64` positions (currently `Int32` for alignments and GFF, `UInt32`
-    for bigWig and bigBed);
-  - keep `?` distinct from null in GFF strand;
-  - fail instead of emitting null for INFO values, SAM tags and GFF attributes
-    it cannot parse.
+## Unresolved questions
 
-  These are breaking changes and need a matching version bump.
-
-- **datafusion-bio-formats / polars-bio:**
-
-  - make 0-based half-open the default output in polars-bio, as it already is in
-    the datafusion-bio-formats Rust library;
-  - drop `bio.coordinate_system_zero_based` for canonical output and set
-    `composeq:base` on 1-based output, or emit both during a transition;
-  - emit `Int64` positions or keep `UInt32`, which consumers must accept (rule
-    6).
-
-- **Existing Parquet files** carry no `composeq:base` labels. A consumer reads
-  them as canonical (rule 3); a file written 1-based is wrong by one until
-  rewritten.
+1. **Key namespace.** Should keys be `composeq:`-prefixed (rule 16), or should
+   CompoSeq share datafusion-bio-formats' `bio.` namespace, which already
+   carries contigs and header metadata?
 
 ## Conformance
 
@@ -458,24 +389,12 @@ Each schema RFC's conformance suite includes these checks for its columns:
   tensor whether or not the stream was written to Parquet;
 - `strand` keeps `?` and maps `.` to null;
 - a stream whose `nullable` flags differ from the table, and whose batches vary
-  in size, is accepted.
-
-## What would make this a mistake
-
-- **Users need 1-based output often enough** that producers carry two code paths
-  forever, and most data in the wild ends up 1-based despite rule 3.
-- **The fill at hand-off turns out to cost what it was meant to save**, for
-  example because consumers rarely own the buffer and always copy; then the key
-  is advice nobody acts on, and NaN for no data would have been simpler.
-- **Requiring a declaration up front** makes common workflows (read a BAM, look
-  at its tags) so awkward that producers grow the schema as they go, and no two
-  streams of the same source agree.
-
-## Unresolved questions
-
-1. **Key namespace.** Should keys be `composeq:`-prefixed (rule 16), or should
-   CompoSeq share datafusion-bio-formats' `bio.` namespace, which already
-   carries contigs and header metadata?
+  in size, is accepted;
+- a requested projection that leaves out required columns returns exactly the
+  requested columns;
+- a producer writing a file emits canonical positions even when the caller asked
+  for 1-based output;
+- a consumer that does not accept `Utf8View` is still conforming.
 
 ## Future possibilities
 

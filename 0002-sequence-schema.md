@@ -21,6 +21,17 @@ The schema describes what a FASTA record, a FASTQ read, a 2bit entry and an
 SRA spot have in common, and it does not depend on any of them. Mappings of
 FASTA and FASTQ formats to this schema are described.
 
+## Motivation
+
+FASTA and FASTQ are serialized differently, but as tables they share one schema
+up to one field, the quality scores. Without a shared Arrow definition, tools
+disagree on string types (`Utf8` or `LargeUtf8`), so their tables cannot be
+concatenated without a cast; on how to represent quality scores, whose text
+encoding cannot be read from the data; and on what to do with bytes they cannot
+decode, which some turn into null. `Utf8` also caps a batch at 2 GiB of
+sequence, about twelve human chromosomes, so whole-genome FASTA needs a rule of
+its own.
+
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
@@ -167,112 +178,52 @@ multi-line FASTQ, where the sequence or quality strings may be wrapped across
 multiple lines. If they accept it, the lines of the sequence string and of the
 quality string MUST each be joined with line endings removed.
 
-## Motivation
-
-FASTA/FASTQ is the simplest format family and comes first in the Roadmap's
-Transport workstream.
-
-While FASTA and FASTQ serve different purposes and are serialized in different
-ways, in relational form they really share the same schema up to one extra
-field, so it makes sense to unify them. Defining clear specifications for Arrow
-representations is important because ambiguities can lead to various issues:
-
-- Concatenating or unioning tables from different tools fails, or forces a cast,
-  when the types (`Utf8` vs `LargeUtf8`) or nullability flags differ.
-- `Utf8` uses 32-bit offsets, so a batch can hold at most 2 GiB of sequence,
-  which is about twelve human chromosomes.
-- The interpretation of quality scores can be ambiguous.
-- Turning invalid bytes into null loses data without any error, and it makes
-  null mean two things: "absent" and "corrupt".
-
 ## Rationale and alternatives
 
-**Binary instead of string for `sequence`.** Binary skips UTF-8 validation and
-is the natural input for byte-level kernels and tensor hand-off. It also loses
-engine string functions (`length`, `substr`, regex, `upper`) and shows up poorly
-in dataframes and SQL output. Searching for motifs and slicing sequences are
-among the most common operations on this column, and both rely on those
-functions. With Binary, users would cast to string first, validating repeatedly
-instead of once. Validation is cheap: SIMD UTF-8 validators run at several GB/s,
-a small cost next to decompression and parsing. It also doubles as an integrity
-check, rejecting corrupt bytes (rule 5), where Binary would accept anything.
-Reinterpreting a string array as binary costs nothing. Going the other way
-requires a validation pass. So storing strings and viewing them as binary when
-needed is the cheaper default. Quality scores are different: they are numbers,
-so `quality_scores` holds integers. A sequence is symbolic text, in which case
-and characters such as `*` and `-` carry meaning, so a string type is the
-natural choice.
+**String, not binary, for `sequence`.** Binary skips UTF-8 validation and suits
+byte-level kernels, but it loses the engines' string functions (`length`,
+`substr`, regex, `upper`), which motif search and slicing rely on. Validation is
+cheap next to decompression and parsing, and it rejects corrupt bytes (rule 5).
+Reinterpreting a string array as binary costs nothing, while going the other way
+needs a validation pass, so storing strings and viewing them as binary when
+needed is the cheaper default.
 
-**The Phred+33 string as the canonical `quality_scores`.** This is how FASTQ
-writes qualities, and what oxbow, datafusion-bio-formats, Exon and ADAM store.
-It is also a flat byte array in storage, where a list is nested. However, the
-string's meaning depends on an encoding that cannot be read from the data, only
-guessed: Phred+33, Phred+64 or Solexa. A column of Phred+33 text also needs
-decoding before any arithmetic, and it cannot represent scores above 93 (`~`).
-Integers have one meaning, and they are ready for arithmetic and for tensors:
-the list's child buffer is a contiguous array of `uint8` values that can be
-handed over through DLPack without copying. Decoding happens once, in the
-producer, which is the only place that can know the source's encoding. Writing
-FASTQ back out means adding 33 to each score, which is cheap.
+**Phred integers, not the Phred+33 string, for `quality_scores`.** The string
+is how FASTQ writes qualities and what most readers store today. But its meaning
+depends on an encoding that can only be guessed (Phred+33, Phred+64 or Solexa),
+it needs decoding before any arithmetic, and it cannot hold scores above 93.
+Integers have one meaning and hand over to a tensor without a copy. The producer
+decodes once, since it is the only place that knows the source's encoding.
+`Binary` holding raw Phred values would be as compact, but engines show it as
+opaque bytes; `List<UInt8>` says what the data is.
 
-**`Binary` holding raw Phred values.** This has the same layout as a string, so
-it is flat in storage and as compact as possible. Engines show it as opaque
-bytes, though, and it needs a cast before any arithmetic. `List<UInt8>` says
-what the data is.
+**Nullable `quality_scores`.** A non-nullable column would mark FASTQ data and
+guarantee equal lengths on every row, but then FASTA and FASTQ tables could not
+be combined without breaking the schema. Mixed inputs are common (long reads
+arrive as both), and the alignment schema needs a nullable quality column
+anyway, because SAM allows `QUAL` to be `*`. RFC 0001 rule 10 keeps null
+narrow, and FASTA output leaves the column out by default.
 
-**Non-nullable `quality_scores`.** In this design the presence of a
-`quality_scores` column would tell you the data came from FASTQ, and
-"`quality_scores` has the same length as `sequence`" would hold on every row.
-However, FASTA and FASTQ tables could then only be combined into a table that
-breaks the schema, because combining them means filling `quality_scores` with
-nulls. This matters for mixed inputs, such as long reads that arrive as FASTA
-from some tools and FASTQ from others. The alignment schema also needs a
-nullable quality column, because SAM allows `QUAL` to be `*` (absent). A
-nullable `quality_scores` column keeps the two schemas consistent and makes room
-for unaligned BAM/CRAM reads later. 0001 rule 10 keeps the meaning of null
-narrow, so the extra column costs little. FASTA output still leaves the column
-out by default, so most users never see it.
+**Descriptive names.** SAM's `seq` and `qual` would match the alignment
+reader, but the FASTA and FASTQ readers already use `name` and `sequence`, and
+SAM's abbreviations are obscure elsewhere. The alignment schema should reuse
+these names for the same fields. `quality` alone could mean a read-level score
+or VCF's `QUAL`; `quality_scores` says there is one score per base.
 
-**SAM-style names (`seq`, `qual`) matching the alignment schema.** oxbow's
-alignment reader uses SAM field names. Matching them would let unaligned reads
-from FASTQ and from BAM/CRAM share column names. On the other hand, both
-projects' FASTA/FASTQ readers already use `name`/`sequence`, and SAM's
-abbreviations are obscure outside SAM. This RFC uses the descriptive names, and
-the alignment schema should reuse them for the same fields.
+**Logical types, not one physical type.** Requiring, say, `LargeUtf8` everywhere
+would make schemas byte-identical, but Polars and DataFusion work natively with
+view types, and forcing one type means a copy at the boundary. `LargeUtf8` is
+recommended only for FASTA, the one case that approaches the offset limit; for
+short reads the wider offsets cost memory for nothing.
 
-**`quality` instead of `quality_scores`.** `quality` is shorter, and oxbow uses
-it today. However, on its own it can also mean a read-level score (such as a
-mean Phred score per read) or VCF's `QUAL`. `quality_scores` says that the
-column holds one score per base. It is also what Exon and datafusion-bio-formats
-use, and what ADAM used (`qualityScores`).
+**`name` split from the header.** Keeping the whole header in one column would
+be lossless, but `name` is the key that joins to SAM `QNAME`, `.fai` indexes and
+region queries, so every user would have to split it anyway.
 
-**One required physical type (for example, always `LargeUtf8`).** This would
-make schemas byte-identical across tools. However, Polars and newer DataFusion
-work natively with view types, so forcing one physical type means a copy at the
-boundary. Conformance at the level of logical types avoids that copy. The cost
-is that consumers sometimes have to cast before a strict schema-equality check.
-
-**`LargeUtf8` for every sequence column.** This would rule out offset overflow
-everywhere, but only FASTA records come anywhere near the limit. For short reads
-the wider offsets cost a few percent of memory and I/O. For example, a 150 bp
-read stores 300 bytes of sequence and quality, and 64-bit offsets add 8 bytes to
-that. So the defaults depend on the format, and rule 8 covers `Utf8` producers
-that do hit the limit. Because consumers must accept both `Utf8` and `LargeUtf8`
-(rule 6), a mix of defaults across formats costs consumers nothing.
-
-**Keep the full header in one column.** This is lossless, but `name` is the key
-used to join against SAM `QNAME`, `.fai` indexes and region queries, so every
-user would have to split the header anyway.
-
-**Specifying a storage layout** (for example a Parquet mapping). The Arrow
-stream is the contract. Arrow data can be written to Parquet, Lance, Vortex or
-other formats, and a schema that prescribed one of them would have to be
-revisited for each new format. What storage has to preserve is the Arrow schema
-itself. Writers that keep it (Parquet writers in arrow-rs and pyarrow store it
-in the file; Lance and Vortex are Arrow-native) round-trip this schema without
-loss, up to the string types that rule 6 treats as equivalent. Whether metadata
-survives storage is addressed by 0001 rule 16: nothing a consumer needs may
-depend on it.
+**No storage layout.** The Arrow stream is the contract. Parquet, Lance and
+Vortex writers that keep the Arrow schema round-trip this one without loss, and
+a schema that prescribed a storage format would need revisiting for each new
+one.
 
 ## Prior art
 
@@ -371,25 +322,28 @@ prior art for slicing, not for this schema.
   must be told which one it is.
 - **Nullable quality** across FASTA and FASTQ has precedent in duckdb-miint.
 
-## Migration
+## What would make this a mistake
 
-- **oxbow:** rename `quality` to `quality_scores` and emit decoded Phred
-  integers (`List<UInt8>`) instead of the Phred+33 string; use `LargeUtf8` for
-  FASTA `sequence`; mark `name` and `sequence` non-nullable; emit null instead
-  of `""` for a missing FASTQ description; fail on invalid UTF-8 instead of
-  emitting null; end batches early instead of panicking on offset overflow (rule
-  8). Requesting `quality_scores` from a FASTA file currently raises an error
-  and should instead return an all-null column. These are breaking changes and
-  need a matching version bump.
-- **datafusion-bio-formats / polars-bio:** the column names already match. Emit
-  `quality_scores` as decoded Phred integers (`List<UInt8>`) instead of the
-  Phred+33 string. Fail on invalid UTF-8 instead of panicking (rule 5), and end
-  FASTQ batches early instead of overflowing `Utf8` (rule 8).
-- **Existing Parquet files:** files written by either tool stay readable. Their
-  quality strings convert to this schema by subtracting 33 from each byte. Older
-  oxbow output also needs `quality` renamed to `quality_scores`, and it differs
-  in other values: `""` for a missing FASTQ description, and nulls where bytes
-  were not valid UTF-8. It has to be re-read from the source files to conform.
+- UTF-8 validation, or viewing strings as binary, takes a measurable share of
+  tensor-loader time. Then `sequence` should have been binary.
+- Treating `Utf8`, `LargeUtf8` and `Utf8View` as equivalent causes more
+  schema-mismatch errors for users than it prevents.
+- The alignment schema ends up with different names for the same fields (SAM's
+  `qname`, `seq` and `qual`), so the same reads get different column names
+  depending on whether they came from FASTQ or unaligned BAM.
+- Null `quality_scores` get filled with a default downstream, so that FASTA reads
+  look like Phred 0, or producers start using null for qualities they could not
+  parse. Either would mean the nullable column costs more than combining FASTA
+  and FASTQ tables is worth.
+- Most consumers turn `quality_scores` back into Phred+33 strings, for example
+  to write FASTQ, or the cost of storing nested lists dominates in practice. In
+  that case the string should have stayed canonical.
+
+## Unresolved questions
+
+1. **Record order:** should producers guarantee file order, given that
+   polars-bio reads partitions in parallel? Should there be an optional
+   row-index column?
 
 ## Conformance
 
@@ -404,45 +358,17 @@ test whole-file reads only, not region queries (see Scope). They will cover:
 - a record with an empty sequence; a file with no records (zero rows, correct
   schema)
 - FASTQ whose `+` line repeats the name, and one whose `+` line repeats a
-  different name (the name is discarded, rule 12)
+  different name (the name is discarded, rule A1)
 - valid non-ASCII UTF-8 in `description`
 - FASTA read with `quality_scores` requested (an all-null column) and without it
   (no column); a FASTA and a FASTQ table that can be concatenated after casting
   to a common string type (their default physical types differ, rule 7)
 - Phred+33 decoding across the full range, from `!` (0) to `~` (93)
 - error cases: quality length differs from sequence length; invalid UTF-8
+- a consumer that does not accept `Utf8View` reads every other fixture
 - a generated FASTA large enough that the total sequence in one batch passes 2
   GiB, and a generated long-read FASTQ that would pass 2 GiB at the default
   batch size
-
-## What would make this a mistake
-
-- The tensor loader benchmark shows that UTF-8 validation, or the conversion
-  from strings to binary, takes a measurable share of loader time. In that case
-  `sequence` should have been binary.
-- Treating `Utf8`, `LargeUtf8` and `Utf8View` as equivalent causes more
-  schema-mismatch errors for users than it prevents.
-- It is probably undesirable if the schema for alignments uses different names
-  for the same fields, for example SAM's `qname`, `seq` and `qual`. The same
-  reads (say, a HiFi read set delivered as FASTQ or as unaligned BAM) would then
-  get different column names depending on the file they were read from. Every
-  pipeline that accepts both would need a renaming step.
-- Null `quality_scores` values get silently filled with a default somewhere
-  downstream, most likely when converting to tensors, which have no null. For
-  example, filling with 0 makes reads that came from FASTA look like reads of
-  the worst possible quality (Phred 0). Alternatively, producers start using
-  null for qualities they could not parse, despite 0001 rule 10. Either would
-  mean the nullable column costs more than the convenience of combining FASTA
-  and FASTQ tables.
-- Most consumers turn `quality_scores` back into Phred+33 strings, for example
-  to write FASTQ, or the cost of storing nested lists dominates in practice. In
-  that case the string should have stayed canonical.
-
-## Unresolved questions
-
-1. **Record order:** should producers guarantee file order, given that
-   polars-bio reads partitions in parallel? Should there be an optional
-   row-index column?
 
 ## Future possibilities
 

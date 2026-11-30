@@ -465,43 +465,41 @@ attribute types (oxbow, rtracklayer), last-value and joined repeats (ADAM,
 gtfparse, TxParq), 1-based half-open (duckdb-miint), and silent skipping of
 unparseable lines (oxbow, datafusion-bio-formats).
 
-## Migration
+## What would make this a mistake
 
-- **oxbow:** rename `seqid` to `chrom` and `frame` to `phase`; default to
-  0-based half-open with `composeq:base` labels, keeping `coords="11"` as the
-  labeled alternative; emit `Int64` positions; keep `?` distinct from null;
-  add `id` and `parent_ids`; add the `attributes_other` list of pairs as the default
-  column and move the current struct (with its scan) to the `attributes`
-  projection, every field `List<Utf8>`, keys in declaration order rather than
-  alphabetical; report errors instead of null for attribute parse failures and
-  instead of skipping unparseable lines; stop at `##FASTA`; expose the
-  directives and the attribute declaration out of band, as `chrom_names` and
-  `chrom_sizes` already are. These are breaking changes and need a
-  matching version bump.
-- **datafusion-bio-formats / polars-bio:**
-  - default to 0-based half-open and replace
-    `bio.coordinate_system_zero_based` with `composeq:base` (RFC 0001
-    Migration);
-  - rename the struct field `tag` to `key`; split GFF3 values on unescaped
-    commas; decode every percent escape, including `%25`; stop stripping
-    quotes from GFF3 values;
-  - in the flat projection, emit `List<Utf8>` instead of joining GTF repeats
-    with `,` and keeping the last GFF3 value;
-  - emit null for `.` strand and `source` instead of the literal string;
-    narrow `phase` to `UInt8` or keep `UInt32` (TBD whether RFC 0001 rule 5
-    treats them as equivalent);
-  - add `id` and `parent_ids`; stop at `##FASTA`; report errors instead of
-    skipping lines in the fast path.
-- **Exon / biobear** (dormant) and **Glow** are not member projects; for
-  comparison: Exon would rename `seqname`, change `phase` from `Utf8` to
-  `UInt8`, replace its maps with the list of pairs and keep `?`. Glow already
-  uses 0-based half-open but would need percent-decoding, the catch-all
-  instead of a full-pass per-tag schema, and exact key matching.
-- **Existing Parquet files** from oxbow and datafusion-bio-formats keep their
-  current column names and coordinate conventions. Their attribute columns
-  cannot be converted to this schema without re-reading the source, because
-  comma splitting (datafusion-bio-formats) and the error-versus-null
-  distinction (oxbow) are not recoverable from the written data.
+- **The list of pairs is too slow to use.** If every consumer's first step
+  is to turn `attributes_other` into a map or struct, the catch-all should have
+  been a map of lists, and key order would not have mattered.
+- **Splitting every GFF3 value on commas breaks real data.** Writers that
+  never escape exist. If `Note` and `product` values routinely come back in
+  pieces, the split should have been limited to the reserved keys.
+- **The GTF derivation of `id`/`parent_ids` is wrong often enough** (files
+  with no transcript rows, `transcript_id ""`, Ensembl versioned ids) that
+  users ignore the columns for GTF and parse attributes anyway.
+- **Nobody groups by `id`.** If every consumer of GFF3 CDS rows wants one
+  record per feature, a `part` column, or a merged form, should have been in
+  the schema.
+- **The flat row is not what people use.** If every pipeline reads the
+  transcript-model table, built once and cached, the precision spent on a
+  streaming schema bought little.
+
+## Unresolved questions
+
+1. **A `part` column.** Should rows of a discontinuous feature carry an
+   ordinal (file order, or NCBI's `part=X/Y` when present)? File order is not
+   guaranteed (question 3).
+2. **`##sequence-region`.** What length a line whose start is not 1 declares,
+   and whether a line after the first batch is ignored or an error, is the
+   side channel's to say.
+3. **Row order.** Should producers guarantee file order (RFC 0002 unresolved
+   question 1)?
+4. **Lenient parsing.** These are things real files do that neither format
+   defines, so a producer has to choose, and the schema does not choose for
+   it; a producer states its choices out of band (RFC 0001 rule 16).
+   Backslash escapes (`\"`, `\\`) inside GTF quoted values, which some
+   writers emit and noodles decodes; `#` comments
+   at the end of a GTF line; a `%` not followed by two hex digits; whether a
+   `.` phase on a CDS row is an error (both formats require it there).
 
 ## Conformance
 
@@ -542,42 +540,6 @@ rows, not parsing beyond what the Specification states. Fixtures:
   invalid UTF-8; a GFF3 attribute with no `=`.
 - **Coordinates:** both conventions give the same `end`, `start` values that
   differ by one, and the labels of RFC 0001 rule 4.
-
-## What would make this a mistake
-
-- **The list of pairs is too slow to use.** If every consumer's first step
-  is to turn `attributes_other` into a map or struct, the catch-all should have
-  been a map of lists, and key order would not have mattered.
-- **Splitting every GFF3 value on commas breaks real data.** Writers that
-  never escape exist. If `Note` and `product` values routinely come back in
-  pieces, the split should have been limited to the reserved keys.
-- **The GTF derivation of `id`/`parent_ids` is wrong often enough** (files
-  with no transcript rows, `transcript_id ""`, Ensembl versioned ids) that
-  users ignore the columns for GTF and parse attributes anyway.
-- **Nobody groups by `id`.** If every consumer of GFF3 CDS rows wants one
-  record per feature, a `part` column, or a merged form, should have been in
-  the schema.
-- **The flat row is not what people use.** If every pipeline reads the
-  transcript-model table, built once and cached, the precision spent on a
-  streaming schema bought little.
-
-## Unresolved questions
-
-1. **A `part` column.** Should rows of a discontinuous feature carry an
-   ordinal (file order, or NCBI's `part=X/Y` when present)? File order is not
-   guaranteed (question 3).
-2. **`##sequence-region`.** What length a line whose start is not 1 declares,
-   and whether a line after the first batch is ignored or an error, is the
-   side channel's to say.
-3. **Row order.** Should producers guarantee file order (RFC 0002 unresolved
-   question 1)?
-4. **Lenient parsing.** These are things real files do that neither format
-   defines, so a producer has to choose, and the schema does not choose for
-   it; a producer states its choices out of band (RFC 0001 rule 16).
-   Backslash escapes (`\"`, `\\`) inside GTF quoted values, which some
-   writers emit and noodles decodes; `#` comments
-   at the end of a GTF line; a `%` not followed by two hex digits; whether a
-   `.` phase on a CDS row is an error (both formats require it there).
 
 ## Future possibilities
 

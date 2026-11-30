@@ -569,63 +569,43 @@ this RFC leans on:
   varying integer widths (§4.2.4), the `CG` convention (§4.2.2), and the
   recommendation that secondary records carry SEQ and QUAL `*` (§2).
 
-## Migration
+## What would make this a mistake
 
-- **oxbow:**
-  - rename `qname` → `name`, `flag` → `flags`, `rname` → `chrom`, `pos` →
-    `start`, `mapq` → `mapping_quality`, `rnext` → `mate_chrom`, `pnext` →
-    `mate_start`, `tlen` → `template_length`, `seq` → `sequence`, `qual` →
-    `quality_scores`;
-  - make 0-based half-open the default (`coords="01"`), keep `"11"` as the
-    labeled alternative, and set `composeq:base` on `start`, `end` and
-    `mate_start` (RFC 0001 Migration);
-  - emit `Int64` positions instead of `Int32`;
-  - emit null for SEQ `*` instead of `""`, and null `quality_scores` whenever
-    `sequence` is null;
-  - decode `quality_scores` to `List<UInt8>` (as RFC 0002 already requires for
-    its FASTQ reader);
-  - emit `cigar` as `List<Struct<op, len>>` and restore `CG`-tag CIGARs; offer
-    the string as an extra column;
-  - set `end = start` instead of `start + 1` for zero-span records in 0-based
-    mode;
-  - report an error instead of null for a tag that fails to parse or does not
-    match its declaration; add `tags_other`; decode `H` to `Binary`;
-  - attach schema metadata (`composeq:schema`), which it does not do today, and expose the header text, the parsed header records
-    and the tag declaration through a side channel, as it already exposes
-    `chrom_names` and `chrom_sizes`.
+- **The decoded CIGAR costs more than it saves.** If most consumers turn it
+  back into a string, for example to write SAM or to feed tools that take the
+  string, or if the nested layout measurably slows scans of tables where the
+  CIGAR is read but not computed on, the string should have been canonical and
+  the list a kernel output.
+- **Declarations are too awkward**, so every producer scans by default, the
+  scan result is ignored, and `tags` becomes file-dependent in practice while
+  `tags_other` carries most of the data as text. RFC 0001 lists this risk; it
+  bites hardest here, because SAM has no header for tags.
+- **Partitioning tags across two columns** turns out to be the wrong choice:
+  users who declare a few tags and later want the rest have to re-read the
+  file, and would have preferred `tags_other` to be complete.
+- **Null placeholders break round trips** in a way writers cannot recover: for
+  example a writer cannot tell a null `mapping_quality` (was 255) from a MAPQ
+  the pipeline dropped, and so emits 255 for both. That is the intended
+  behavior, but if users rely on a difference, the rule was wrong.
+- **`end == start` for placed unmapped reads** makes them invisible to
+  interval kernels that select by overlap, and users have to special-case
+  them anyway. Then htslib's `start + 1` would have been the better convention.
+- **Resolving RNEXT `=`** loses something a writer needed, for instance a
+  byte-exact SAM round trip for files that mix `=` and explicit names.
 
-  These are breaking changes and need a matching version bump. The names and
-  the dictionary for `chrom` are the two things it already does right.
-- **datafusion-bio-formats / polars-bio:**
-  - the column names already match;
-  - `flags`: `UInt32` → `UInt16` (the `FIXME` in its code);
-  - `mapping_quality`: `UInt32` → `UInt8`, with 255 → null;
-  - `name`: `"*"` → null; `sequence` and `quality_scores`: `""` → null;
-  - decode `quality_scores` to `List<UInt8>`;
-  - `cigar`: `Utf8` → `List<Struct<op, len>>`, with `CG` restoration; the
-    `binary_cigar` option becomes an extra column;
-  - `chrom`: offer a dictionary in a caller-chosen order, `@SQ` order among
-    them (optional);
-  - tags: move the requested tags into a `tags` struct, widen integers to
-    `Int64`, add `tags_other`, and report an error instead of a null or a `Utf8`
-    fallback on a type mismatch; make the inferred declaration deterministic
-    and visible;
-  - CRAM: state out of band whether computed `MD`/`NM` were added (rule 22);
-  - replace `bio.coordinate_system_zero_based` with `composeq:base`, and
-    `bio.bam.*` with a side channel for the header, or emit both during a
-    transition (RFC 0001 unresolved question 1 may change the prefix). The
-    writer that rebuilds a header from schema metadata needs to take it from
-    the side channel instead.
-- **duckhts** (not a member project; noted because it is the closest SQL
-  producer, TBD whether it is in scope): conformance would mean null for the
-  literal placeholders, `=` resolved, 0-based positions, the type character in
-  its map values, and an error rather than NULL on a standard-tag type
-  mismatch. Its typed standard-tag columns are a projection of `tags`.
-- **Existing Parquet files** written by either member project keep their
-  producer's conventions. Positions can be relabeled only by someone who
-  knows which convention was used (RFC 0001 Migration). Quality strings
-  convert by subtracting 33; CIGAR strings parse into the list form; `""`
-  sequences cannot be told from `*` after the fact and need a re-read.
+## Unresolved questions
+
+1. **CIGAR as list versus string** (the key decision; see Rationale). If the
+   list stands: is `op` a dictionary over characters, a bare `UInt8` code, or
+   both as equivalent physical types? Is `len` `UInt32` or `Int64` like other
+   integers?
+2. **Numeric tolerance.** Is an integer value under an `f` declaration a match
+   (oxbow accepts 8- and 16-bit integers there, because some writers emit
+   `i:0` for a float tag)? Is a `B:f` value under an integer `B` declaration
+   an error?
+3. **Registry versioning.** The SAMtags registry changes (`MN` was added in
+   2024). When a producer declares from the registry, how is the registry
+   version recorded in the out-of-band declaration (rule 15)?
 
 ## Conformance
 
@@ -679,44 +659,6 @@ the RFC 0001 checks for position columns, they cover:
 - error cases: QUAL length differs from SEQ; a QUAL character outside `!`–`~`;
   an `i` value that does not fit `Int64`; an unknown CIGAR operation; invalid
   UTF-8 in a `Z` tag.
-
-## What would make this a mistake
-
-- **The decoded CIGAR costs more than it saves.** If most consumers turn it
-  back into a string, for example to write SAM or to feed tools that take the
-  string, or if the nested layout measurably slows scans of tables where the
-  CIGAR is read but not computed on, the string should have been canonical and
-  the list a kernel output.
-- **Declarations are too awkward**, so every producer scans by default, the
-  scan result is ignored, and `tags` becomes file-dependent in practice while
-  `tags_other` carries most of the data as text. RFC 0001 lists this risk; it
-  bites hardest here, because SAM has no header for tags.
-- **Partitioning tags across two columns** turns out to be the wrong choice:
-  users who declare a few tags and later want the rest have to re-read the
-  file, and would have preferred `tags_other` to be complete.
-- **Null placeholders break round trips** in a way writers cannot recover: for
-  example a writer cannot tell a null `mapping_quality` (was 255) from a MAPQ
-  the pipeline dropped, and so emits 255 for both. That is the intended
-  behavior, but if users rely on a difference, the rule was wrong.
-- **`end == start` for placed unmapped reads** makes them invisible to
-  interval kernels that select by overlap, and users have to special-case
-  them anyway. Then htslib's `start + 1` would have been the better convention.
-- **Resolving RNEXT `=`** loses something a writer needed, for instance a
-  byte-exact SAM round trip for files that mix `=` and explicit names.
-
-## Unresolved questions
-
-1. **CIGAR as list versus string** (the key decision; see Rationale). If the
-   list stands: is `op` a dictionary over characters, a bare `UInt8` code, or
-   both as equivalent physical types? Is `len` `UInt32` or `Int64` like other
-   integers?
-2. **Numeric tolerance.** Is an integer value under an `f` declaration a match
-   (oxbow accepts 8- and 16-bit integers there, because some writers emit
-   `i:0` for a float tag)? Is a `B:f` value under an integer `B` declaration
-   an error?
-3. **Registry versioning.** The SAMtags registry changes (`MN` was added in
-   2024). When a producer declares from the registry, how is the registry
-   version recorded in the out-of-band declaration (rule 15)?
 
 ## Future possibilities
 
