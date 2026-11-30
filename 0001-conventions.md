@@ -106,7 +106,10 @@ parent.
    **physical** types that may carry it. Conformance is to the logical type: two
    streams that differ only in which of the equivalent physical types they use
    are equivalent, and consumers MUST accept every physical type the schema RFC
-   lists, except one the schema RFC marks as optional for consumers.
+   lists, except one the schema RFC marks as optional for consumers. `Utf8View`
+   is optional for consumers wherever it is listed, in this RFC and in every
+   schema RFC, because some Arrow implementations do not yet support it.
+   Consumers SHOULD accept it.
 
 6. **Positions** are integers: `Int32`, `UInt32` or `Int64`, all of which
    consumers MUST accept. Producers SHOULD emit `Int64` because some chromosomes

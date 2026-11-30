@@ -185,7 +185,7 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     a group (rule 2) and a value column. Its values may be of any type. A raster
     is given in one of three ways:
 
-    - a member table whose rows do not overlap within a group; an RFC 0004
+    - a member table that is disjoint (RFC 0003) within each group; an RFC 0004
       run-form table is one;
     - an RFC 0004 zone-form table whose zones do not overlap within a group;
     - an RFC 0002 sequence table. Each row is a zone covering the whole contig

@@ -33,22 +33,27 @@ RFC 2119 / RFC 8174. This RFC follows RFC 0001; rules cited by number as "RFC
 An **interval table** is a collection of genomic intervals and their associated
 attributes.
 
-An interval table is **disjoint** when no two rows on a contig overlap.
+An interval table is **disjoint** when no two of its rows on the same contig
+overlap.
 
-A **tiling** is a disjoint table, unstranded or on the same strand, whose rows
-cover the extent of each contig with neither gap nor overlap.
+A **tiling** is a disjoint table whose rows cover each contig with neither gap
+nor overlap.
 
 A **uniform tiling** is a tiling whose intervals all have the same width, with
 the exception of the last on each contig, which is truncated at the contig
 length.
 
-The **disjoin** of a set of intervals, unstranded or on the same strand, is the
-set of non-overlapping intervals obtained by cutting the input intervals at
-every breakpoint (start and end position) in the input set. A disjoint table is
-its own disjoin. It is the coarsest disjoint table that satisfies the following:
+The **disjoin** of a set of intervals is the set of non-overlapping intervals
+obtained by cutting the input intervals at every breakpoint (start and end
+position) in the input set. A disjoint table is its own disjoin. It is the
+coarsest disjoint table that satisfies the following:
 
-- every input interval is a union of members of the disjoin
-- every member of the disjoin lies inside at least one input interval
+- every input interval is a union of components of the disjoin
+- every component of the disjoin lies inside at least one input interval
+
+These terms apply to a whole table, or to each group of its rows when the table
+is split by the values of some columns, such as `strand` or `track`. A stranded
+coverage table is disjoint within each strand, though not as a whole.
 
 ### Scope
 
@@ -110,109 +115,117 @@ how a BED record becomes a row of the type; they bind producers reading BED and
 nothing else.
 
 A1. **Text.** Fields are tab-separated. A producer MAY accept runs of spaces as
-    separators but MUST then reject empty fields, since the two cannot be told
-    apart. Lines starting with `#` are comments; `browser` and `track` lines are
-    skipped and SHOULD be available out of band (RFC 0001 rule 16). The number
-    of standard columns comes from the declaration, not from the first line. The
-    declaration is a projection of the line: a line with fewer fields than
-    declared is an error, and fields past it are not in the stream unless kept
-    in `rest` (rule A4).
+separators but MUST then reject empty fields, since the two cannot be told
+apart. Lines starting with `#` are comments; `browser` and `track` lines are
+skipped and SHOULD be available out of band (RFC 0001 rule 16). The number of
+standard columns comes from the declaration, not from the first line. The
+declaration is a projection of the line: a line with fewer fields than declared
+is an error, and fields past it are not in the stream unless kept in `rest`
+(rule A4).
 
 A2. **Standard columns.** BED's first twelve columns map to these columns of the
-    type, under these names whatever the source calls them (UCSC's `chromStart`
-    and `chromEnd`, autoSql's `reserved` and `chromStarts`):
+type, under these names whatever the source calls them (UCSC's `chromStart` and
+`chromEnd`, autoSql's `reserved` and `chromStarts`):
 
-    | BED col | Column                        | Logical type   | Nullable | Mapping                                                                 |
-    | ------- | ----------------------------- | -------------- | -------- | ----------------------------------------------------------------------- |
-    | 1–3     | `chrom`, `start`, `end`       | (rule 1)       | no       | as written; the text is 0-based half-open                               |
-    | 4       | `name`                        | string         | yes      | `.` → null; an identifier with no uniqueness guarantee                  |
-    | 5       | `score`                       | integer        | yes      | `.` → null; `0` is a value (rule A3)                                    |
-    | 6       | `strand`                      | string         | yes      | `.` → null; `+` and `-` kept                                            |
-    | 7, 8    | `thick_start`, `thick_end`    | integer        | yes      | position columns (rule 3); a value equal to `start` or `end` is a value |
-    | 9       | `item_rgb`                    | list<uint8>[3] | yes      | `r,g,b` → three bytes; `0` → `[0,0,0]` (rule A3)                        |
-    | 10      | —                             |                |          | `blockCount` has no column; it is the length of `block_sizes`           |
-    | 11, 12  | `block_sizes`, `block_starts` | list<integer>  | yes      | rule 4; rule A3                                                         |
+```
+| BED col | Column                        | Logical type   | Nullable | Mapping                                                                 |
+| ------- | ----------------------------- | -------------- | -------- | ----------------------------------------------------------------------- |
+| 1–3     | `chrom`, `start`, `end`       | (rule 1)       | no       | as written; the text is 0-based half-open                               |
+| 4       | `name`                        | string         | yes      | `.` → null; an identifier with no uniqueness guarantee                  |
+| 5       | `score`                       | integer        | yes      | `.` → null; `0` is a value (rule A3)                                    |
+| 6       | `strand`                      | string         | yes      | `.` → null; `+` and `-` kept                                            |
+| 7, 8    | `thick_start`, `thick_end`    | integer        | yes      | position columns (rule 3); a value equal to `start` or `end` is a value |
+| 9       | `item_rgb`                    | list<uint8>[3] | yes      | `r,g,b` → three bytes; `0` → `[0,0,0]` (rule A3)                        |
+| 10      | —                             |                |          | `blockCount` has no column; it is the length of `block_sizes`           |
+| 11, 12  | `block_sizes`, `block_starts` | list<integer>  | yes      | rule 4; rule A3                                                         |
 
-    A producer emits the standard columns the source has (BED6 gives the first
-    six) and MAY emit one the source lacks, as all null, when the caller asks.
-    Physical types, here and for attributes: a string is `Utf8`, `LargeUtf8`,
-    `Utf8View` or a `Dictionary` over one of those; an integer is `Int32` or
-    `Int64`; a list is `List` or `LargeList`. Consumers MUST accept each (RFC
-    0001 rule 5).
+A producer emits the standard columns the source has (BED6 gives the first
+six) and MAY emit one the source lacks, as all null, when the caller asks.
+Physical types, here and for attributes: a string is `Utf8`, `LargeUtf8`,
+`Utf8View` or a `Dictionary` over one of those; an integer is `Int32` or
+`Int64`; a list is `List` or `LargeList`. Consumers MUST accept each,
+except `Utf8View`, which is optional (RFC 0001 rule 5).
+```
 
 A3. **Score, color and blocks.**
 
-    - `score`: producers SHOULD emit `Int64`. BEDv1 restricts the range to
-      0–1000, but a producer MUST NOT reject a value outside it, because files
-      in the wild do not respect it. A value that is not an integer is an error
-      unless the caller declared `score` with another type.
-    - `item_rgb`: `FixedSizeList<UInt8, 3>` in the order red, green, blue. A
-      single `0` is black, `[0, 0, 0]`: BEDv1 defines it as identical to `0,0,0`
-      and as the value to write when the color is uninformative, so it is a
-      placeholder inside the field's domain and MUST be kept (RFC 0001 rule 10).
-      Any other single integer is a packed color, `r << 16 | g << 8 | b`, which
-      UCSC writes in bigBed's `reserved` field and accepts in text; a producer
-      MUST unpack it, and one above `0xFFFFFF` is an error. Any other value that
-      is not three integers in 0–255 is an error.
-    - Blocks: `block_starts` are the offsets as written. A producer MUST report
-      an error when the two lists differ in length, when either differs from
-      `blockCount`, or when an element is empty; one trailing comma is allowed,
-      as BEDv1 permits. Producers SHOULD use `List<Int64>`.
+```
+- `score`: producers SHOULD emit `Int64`. BEDv1 restricts the range to
+  0–1000, but a producer MUST NOT reject a value outside it, because files
+  in the wild do not respect it. A value that is not an integer is an error
+  unless the caller declared `score` with another type.
+- `item_rgb`: `FixedSizeList<UInt8, 3>` in the order red, green, blue. A
+  single `0` is black, `[0, 0, 0]`: BEDv1 defines it as identical to `0,0,0`
+  and as the value to write when the color is uninformative, so it is a
+  placeholder inside the field's domain and MUST be kept (RFC 0001 rule 10).
+  Any other single integer is a packed color, `r << 16 | g << 8 | b`, which
+  UCSC writes in bigBed's `reserved` field and accepts in text; a producer
+  MUST unpack it, and one above `0xFFFFFF` is an error. Any other value that
+  is not three integers in 0–255 is an error.
+- Blocks: `block_starts` are the offsets as written. A producer MUST report
+  an error when the two lists differ in length, when either differs from
+  `blockCount`, or when an element is empty; one trailing comma is allowed,
+  as BEDv1 permits. Producers SHOULD use `List<Int64>`.
+```
 
 A4. **Custom fields.** Fields past the standard columns are attribute columns
-    (rule 2) typed from an autoSql declaration (rule A6), a named set (rule A5),
-    or the caller. An empty field or a `.` is the placeholder: null in a
-    non-string attribute, the value itself in a string one (RFC 0001 rule 10). A
-    producer MAY keep the untyped remainder in a column `rest` of logical type
-    string: the fields past the declared columns as the source has them,
-    tab-joined, which is what bigBed stores; it is never null and is empty when
-    nothing remains (RFC 0001 rule 13).
+(rule 2) typed from an autoSql declaration (rule A6), a named set (rule A5), or
+the caller. An empty field or a `.` is the placeholder: null in a non-string
+attribute, the value itself in a string one (RFC 0001 rule 10). A producer MAY
+keep the untyped remainder in a column `rest` of logical type string: the fields
+past the declared columns as the source has them, tab-joined, which is what
+bigBed stores; it is never null and is empty when nothing remains (RFC 0001 rule
+13).
 
 A5. **Named attribute sets.** A producer SHOULD accept these names as
-    declarations. Each names the attribute columns, in source order, that follow
-    the standard columns of its base (through `score` for a BED6 base, through
-    the blocks for BED12), with the types of their autoSql definitions.
+declarations. Each names the attribute columns, in source order, that follow the
+standard columns of its base (through `score` for a BED6 base, through the
+blocks for BED12), with the types of their autoSql definitions.
 
-    | Name         | Base  | Attribute columns                                                                              |
-    | ------------ | ----- | ---------------------------------------------------------------------------------------------- |
-    | `narrowPeak` | BED6  | `signal_value Float32`, `p_value Float32`, `q_value Float32`, `peak Int32` (an offset, rule 3) |
-    | `broadPeak`  | BED6  | `signal_value Float32`, `p_value Float32`, `q_value Float32`                                   |
-    | `gappedPeak` | BED12 | `signal_value Float32`, `p_value Float32`, `q_value Float32`                                   |
-    | `bedGraph`   | BED3  | `value Float32`                                                                                |
+```
+| Name         | Base  | Attribute columns                                                                              |
+| ------------ | ----- | ---------------------------------------------------------------------------------------------- |
+| `narrowPeak` | BED6  | `signal_value Float32`, `p_value Float32`, `q_value Float32`, `peak Int32` (an offset, rule 3) |
+| `broadPeak`  | BED6  | `signal_value Float32`, `p_value Float32`, `q_value Float32`                                   |
+| `gappedPeak` | BED12 | `signal_value Float32`, `p_value Float32`, `q_value Float32`                                   |
+| `bedGraph`   | BED3  | `value Float32`                                                                                |
 
-    `p_value` and `q_value` are −log10 values. `-1` in `p_value`, `q_value` and
-    `peak` is a community convention for "unused" and MUST be kept as `-1` (RFC
-    0001 rule 10). A producer SHOULD also accept the plain forms `bed3` to
-    `bed12`, `bedN+` (the standard columns plus `rest`) and `bedN+M` (`M`
-    untyped string attributes named `field1` to `fieldM`, TBD).
+`p_value` and `q_value` are −log10 values. `-1` in `p_value`, `q_value` and
+`peak` is a community convention for "unused" and MUST be kept as `-1` (RFC
+0001 rule 10). A producer SHOULD also accept the plain forms `bed3` to
+`bed12`, `bedN+` (the standard columns plus `rest`) and `bedN+M` (`M`
+untyped string attributes named `field1` to `fieldM`, TBD).
+```
 
 A6. **autoSql.** A producer that types attributes from autoSql MUST use this
-    mapping:
+mapping:
 
-    | autoSql                     | Arrow                           |
-    | --------------------------- | ------------------------------- |
-    | `byte`, `ubyte`             | `Int8`, `UInt8`                 |
-    | `short`, `ushort`           | `Int16`, `UInt16`               |
-    | `int`, `uint`               | `Int32`, `UInt32`               |
-    | `bigint`                    | `Int64`                         |
-    | `float`, `double`           | `Float32`, `Float64`            |
-    | `char`, `char[N]`, `string` | `Utf8`                          |
-    | `lstring`                   | `LargeUtf8`                     |
-    | `enum(...)`                 | `Dictionary<Int32, Utf8>`       |
-    | `set(...)`                  | `List<Dictionary<Int32, Utf8>>` |
-    | `T[N]`                      | `FixedSizeList<T, N>`           |
-    | `T[]`, `T[field]`           | `List<T>`                       |
+```
+| autoSql                     | Arrow                           |
+| --------------------------- | ------------------------------- |
+| `byte`, `ubyte`             | `Int8`, `UInt8`                 |
+| `short`, `ushort`           | `Int16`, `UInt16`               |
+| `int`, `uint`               | `Int32`, `UInt32`               |
+| `bigint`                    | `Int64`                         |
+| `float`, `double`           | `Float32`, `Float64`            |
+| `char`, `char[N]`, `string` | `Utf8`                          |
+| `lstring`                   | `LargeUtf8`                     |
+| `enum(...)`                 | `Dictionary<Int32, Utf8>`       |
+| `set(...)`                  | `List<Dictionary<Int32, Utf8>>` |
+| `T[N]`                      | `FixedSizeList<T, N>`           |
+| `T[]`, `T[field]`           | `List<T>`                       |
 
-    A name from autoSql keeps its spelling (RFC 0001 rule 14), except that the
-    leading fields whose names are those of UCSC's `bedAsDef`, in order, are the
-    standard columns of rule A2. `object`, `table` and `simple` composites are
-    not supported; a producer MUST report an error for them (TBD).
+A name from autoSql keeps its spelling (RFC 0001 rule 14), except that the
+leading fields whose names are those of UCSC's `bedAsDef`, in order, are the
+standard columns of rule A2. `object`, `table` and `simple` composites are
+not supported; a producer MUST report an error for them (TBD).
+```
 
 A7. **bigBed.** `chrom`, `start` and `end` come from the record's chromosome id
-    and `u32` positions. Of the record's `rest` string, the first
-    `definedFieldCount − 3` fields are the standard columns of rule A2; the
-    remainder is typed by an autoSql definition (rule A6) or kept as `rest`
-    (rule A4). bigWig is a signal format; RFC 0004 maps it.
+and `u32` positions. Of the record's `rest` string, the first
+`definedFieldCount − 3` fields are the standard columns of rule A2; the
+remainder is typed by an autoSql definition (rule A6) or kept as `rest` (rule
+A4). bigWig is a signal format; RFC 0004 maps it.
 
 ## Motivation
 
