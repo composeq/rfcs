@@ -52,11 +52,6 @@ form a source serializes it in. A representation that needs outside context, a
 full pass over the input, or a normalization choice is a *derived
 representation*: a separate operation.
 
-Note that when a schema RFC states that a producer MUST emit a column, it is
-referring to the full table it can produce. A consumer MAY request a projection
-that leaves out required columns, and a producer MUST return exactly the
-requested columns. The projected table is still conforming.
-
 ### Locus columns
 
 A single locus as defined here may have sub-intervals (BED12 blocks, exons, a
@@ -200,7 +195,11 @@ parent.
     producer MAY end a batch early, and consumers MUST NOT assume every batch
     before the last is full. A stream MAY be a projection of a schema's columns
     and MAY carry extra columns under names the schema does not define, so
-    consumers MUST look columns up by name, not position. Consumers MUST NOT
+    consumers MUST look columns up by name, not position. When a schema RFC
+    says a producer MUST emit a column, it describes the full table. A consumer
+    MAY request a projection that leaves out required columns; the producer
+    then MUST return exactly the requested columns, and the projected table is
+    still conforming. Consumers MUST NOT
     depend on the name of a list's child field. Producers SHOULD set each
     field's `nullable` flag to match the schema RFC's table, and consumers MUST
     NOT reject a schema only because a column's flag differs from the RFC.

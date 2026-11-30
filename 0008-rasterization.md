@@ -14,12 +14,12 @@ supersedes: [9]
 
 **Rasterization** summarizes a table of intervals, called *members*, over the
 cells of a *grid*. A grid is laid over a *zone*. By default each contig is a
-considered zone. Other zones MAY be defined using a zone table. The cells of a
-grid are given by one of the following:
+zone, and a zone table can define other zones. The cells of a grid are given by
+one of the following:
 
 - the disjoin of the members over the zone
 - cells of a fixed width, except possibly the last, which ends at the zone's end
-- a fixed number of equal-width cells
+- a fixed number of cells of nearly equal width
 - an explicit list of edges
 
 An *aggregate* is a function that computes one value per cell from the members
@@ -29,10 +29,11 @@ members, every member that overlaps a cell covers the whole cell, so no
 weighting is needed.
 
 A **raster** is a table that assigns at most one value to each nucleotide
-position, represented as runs of constant value. **Resampling** is rasterization
-applied to the runs of a raster. Resampling involves overlaying a new grid over
-the runs of a raster and assigning a value to each new cell. How the value is
-found depends on whether the cell contains an edge of the input runs:
+position. It is given as runs of constant value, as grid cells on zones, or, for
+a sequence, as one character per base. **Resampling** is rasterization applied
+to the runs of a raster. Resampling involves overlaying a new grid over the runs
+of a raster and assigning a value to each new cell. How the value is found
+depends on whether the cell contains an edge of the input runs:
 
 - If a cell lies inside one input run, it can take that run's value. If it lies
   inside a gap, it is a gap too.
@@ -44,6 +45,13 @@ Resampling onto a refinement, called *upsampling*, can copy values and needs no
 aggregate (for example, a nucleotide-resolution representation of a raster).
 Resampling onto any other grid, called *downsampling*, needs an aggregate for at
 least some cells.
+
+Members can be split into groups, for example by strand, and each group is
+rasterized separately. **Slicing** is resampling onto a grid of one base per
+cell, which extracts sequence or per-base signal at a table of windows. When the
+caller asks for it, **orientation** reads a zone on the `-` strand from 5′ to
+3′: its values come from the `-` track and are reversed, which for a sequence
+gives the reverse complement.
 
 ## Specification
 
@@ -67,7 +75,7 @@ transform on the input before the operation.
 1. **Members.** The members are a table with the locus columns of RFC 0001 rule
    1 (`chrom`, `start`, `end` and optionally `strand`), 0-based half-open (RFC
    0001 rule 3), and any other columns. An implementation MUST reject members
-   labeled `composeq:base = "1"` on `start` (RFC 0001 rule 5) unless it converts
+   labeled `composeq:base = "1"` on `start` (RFC 0001 rule 4) unless it converts
    them first. Members may overlap and repeat. An empty member (`start == end`)
    belongs to no cell.
 
@@ -201,7 +209,7 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     | --------------- | ------------------------------------------------------------------------------------------ | ------------------- |
     | `value`         | the identity: the one value that every base of the cell holds                              | the track's type    |
     | `bases_covered` | the number of bases that have a value, NaN included (UCSC `validCount`)                    | `Int64`             |
-    | `nan_count`     | the number of bases whose value is NaN; null when the source cannot say (RFC 0004 rule 17) | `Int64`, nullable   |
+    | `nan_count`     | the number of bases whose value is NaN; null when the source cannot say (RFC 0004 rule 18) | `Int64`, nullable   |
     | `sum`           | the sum of the numeric values                                                              | `Float64`           |
     | `sum_squares`   | the sum of their squares                                                                   | `Float64`           |
     | `min`, `max`    | the smallest and largest numeric value; null when there is none                            | `Float64`, nullable |
@@ -255,6 +263,8 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     | `std`           | `sqrt(sum_squares / n − (sum / n)²)` with `n = bases_covered − nan_count`; null when `n = 0`                                                                                            | `Float64`, nullable |
     | `coverage_frac` | `bases_covered / (b − a)` (UCSC `coverage`)                                                                                                                                             | `Float64`           |
 
+    Here `b − a` is the cell's width, which is 1 for a zero-width cell (rule 6).
+
     A name ending in `0` (`mean0`, `min0`, `max0`, `std0`) MAY be used to denote
     a statistic that takes uncovered bases as 0. Note that a statistic with no
     bounded intermediate, such as a median or a mode, is *holistic*: it cannot
@@ -291,8 +301,8 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     bin size 1 laid on each zone of a zone table, in zone form. Every edge of a
     raster falls between two bases, so a one-base grid is always a refinement of
     a raster. That means `value` is always defined for every cell, and each
-    element of a slice holds the value of one base. A slice MUST always select
-    values, not calculate statistics.
+    element of a slice holds the value of one base. A slice selects values and
+    computes no statistics.
 
     - For a signal, each element has the type of its value column.
     - For a sequence, a slice is a string of the same type as `sequence`, with
@@ -318,11 +328,14 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
       an error for a character with no complement.
 
     The row of a `+` zone is computed from the `+` track, in genomic order. The
-    row of a `-` zone is computed from the `-` track, and its value lists are
-    then reversed, so that element *i* belongs to the cell *L − 1 − i* in
-    genomic order. Its cell coordinates, if any, are not reversed. In a slice,
-    element or character *i* of a `-` row holds the value at base `end − 1 − i`,
-    and for a sequence this is the reverse complement. A zone whose strand is
+    row of a `-` zone is computed from the `-` track in genomic order; then
+    every list in the row, cell coordinates included, is reversed, a sequence
+    slice is reversed by character, and the row's `reversed` column is set to
+    true (RFC 0004 rule 8). Element *i* of each list then describes the cell
+    *L − 1 − i* in genomic order. In a slice, element or character *i* of a `-`
+    row holds the value at base `end − 1 − i`, and for a sequence this is the
+    reverse complement. Oriented output carries `reversed` on every row, false
+    for rows that were not reversed. A zone whose strand is
     `?` or null is computed in genomic order from unstranded input. For stranded
     input, such a zone is an error.
 
@@ -677,12 +690,12 @@ stated as `disjoin` cells.
     of 1 on each. The same input without group columns gives one run of 2,
     although it has a `strand` column.
 
-07. **A zone table echoes the index.** A zone table with a duplicated row, flat
-    with `bins = 1`: both rows are emitted with their own `zone_id` and equal
-    aggregates; imploded by `zone_id`, they are two nested rows.
+07. **Repeated zones stay separate.** A zone table with a duplicated row, with
+    `bins = 1`: both zones are emitted, with equal aggregates, and each output
+    row joins back to its own zone row.
 
 08. **Coordinate label.** Input with `composeq:base = "1"` on `start` is
-    rejected (or converted and labeled `"0"` on output).
+    rejected, or converted first; the output is canonical and unlabeled.
 
 09. **`value` needs disjoint members.** A signal of runs
     `[0,10) = 1.0, [10,20) = 2.0` with `bin_size = 5` under `value` of its
@@ -703,16 +716,20 @@ stated as `disjoin` cells.
     `bin_size = 200`. Combining the two 100-base cells by rule 8's merge rule
     gives the 200-base cell exactly: `bases_covered = 140`, `nan_count = 10`,
     `sum = 180`, `sum_squares = 280`, `min = 1.0`, `max = 2.0`. The same signal
-    with the second run removed: the cell `[100,200)` has null `min` and `max`,
-    and the merged cell takes the first cell's, `2.0` and `2.0`.
+    with the third run removed: the cell `[100,200)` has null `min` and `max`,
+    and the merged cell takes the first cell's, `2.0` and `2.0`. A cell
+    `[50,60)` over the NaN run alone has `bases_covered = 10`, `nan_count = 10`,
+    `sum = 0`, `sum_squares = 0` and null `min` and `max`, and merging it with
+    any other cell gives that cell's `sum`, `min` and `max`.
 
 13. **Out-of-bounds zones under each policy.** A zone table with a zone that
     overhangs the contig's start (`start < 0`), one that overhangs its end, and
     one entirely outside. `error` fails; `pad` keeps each zone's full width,
     with nulls for a signal and `N` characters for a sequence on the correct
     side; `clip` cuts the zones to the contig and gives no cells for the third;
-    `drop` gives no rows for all three. The same zones as the contigs need no
-    policy.
+    `drop` gives no rows for all three. Under `pad`, a cell partly outside the
+    contig is null under every aggregate, including `count`. With the contigs as
+    zones, no policy is asked for.
 
 14. **Slice of a signal.** A signal with runs `[0,10) = 1.0` and
     `[20,30) = 2.0`, sliced at the zone `[5,25)`: twenty elements, five of 1.0,
@@ -723,17 +740,36 @@ stated as `disjoin` cells.
 15. **Orientation with padding.** A sequence zone that overhangs the contig's
     end, with strand `-`, sliced under `pad` and oriented: the `N` padding
     appears at the start of the slice, and the remaining characters are the
-    reverse complement of the unoriented slice. Without a request to orient, the
-    slice is in genomic order.
+    reverse complement of the unoriented slice, and `reversed` is true. Without
+    a request to orient, the slice is in genomic order and has no `reversed`
+    column.
 
 16. **Complement table.** A `-` zone over a sequence `acgtRYKMBVDHSWN*-.U`,
     oriented, gives `U.-*NWSDHBVKMRYacgt`.
 
 17. **Stranded and unstranded signal.** A stranded signal with `+` values 1, 2,
     3 and `-` values 7, 8, 9 over a 3-base zone. Oriented, a `+` zone gives 1,
-    2, 3 and a `-` zone gives 9, 8, 7. A zone with strand `?` is an error. The
+    2, 3 with `reversed` false, and a `-` zone gives 9, 8, 7 with `reversed`
+    true. A zone with strand `?` is an error. The
     `+` values alone, as an unstranded signal, give 3, 2, 1 for the `-` zone and
     1, 2, 3 for the `?` zone.
+
+18. **Orienting binned output.** An unstranded signal resampled under `mean`
+    onto a zone `[0,25)` with `bin_size = 10` gives three cells `[0,10)`,
+    `[10,20)` and `[20,25)` with means *m0*, *m1*, *m2*. Oriented, a `-` zone
+    gives *m2*, *m1*, *m0* with `reversed` true; `bin_size` describes the
+    genomic row, so element 0 belongs to `[20,25)`. The same zone under the
+    disjoin of runs `[0,5)` and `[12,25)`, in sparse form, gives
+    `starts = [12, 0]` and `ends = [25, 5]` alongside the reversed values.
+
+19. **Member `sum` with null and NaN.** Members over the same cell with target
+    values 2.0 and NaN give `sum = 2.0`; 2.0 and null give 2.0; NaN and NaN give
+    NaN. The disjoin raster of the NaN-only members, resampled, counts their
+    bases in `nan_count`.
+
+20. **Value columns are named.** A run-form signal with tracks `a` and `b`,
+    resampled with only `a` named, gives statistics of `a` alone. Resampling
+    with no value column named is an error.
 
 ## What would make this a mistake
 

@@ -17,7 +17,7 @@ A minimal, shared Arrow schema, **Sequence 0.1**, for a sequence record: a
 per-base `quality_scores` as Phred integers. The contract is the Arrow stream;
 how the data is stored is out of scope.
 
-The schema describes is what a FASTA record, a FASTQ read, a 2bit entry and an
+The schema describes what a FASTA record, a FASTQ read, a 2bit entry and an
 SRA spot have in common, and it does not depend on any of them. Mappings of
 FASTA and FASTQ formats to this schema are described.
 
@@ -34,7 +34,9 @@ optional reader modes are out of scope (see Future possibilities).
 
 Any source of sequence records MAY produce this schema: FASTA and FASTQ text,
 UCSC 2bit, SRA, and FASTQ stored in a compressed codec (DRAGEN ORA, Spring) once
-decoded. `name` identifies the record within its source. `description` is
+decoded. `name` identifies the record within its source; when the records are
+the contigs of a reference, it is the contig name that a `chrom` column refers
+to (RFC 0001 rule 1). `description` is
 optional free text about the record, and is null when the source has none.
 `sequence` keeps the source's characters and case, `quality_scores` holds one
 Phred score per base, and `description` and `quality_scores` are null where the
@@ -141,7 +143,7 @@ et al., "The Sanger FASTQ file format for sequences with quality scores, and the
 Solexa/Illumina FASTQ variants", _Nucleic Acids Research_ 38(6):1767–1771
 (2010), doi:10.1093/nar/gkp1137. FASTA has no formal specification; it is parsed
 according to common practice. A line ends at LF, and a CR before the LF is part
-of the line ending. Rules 12 and 13 say how parsed records map onto columns.
+of the line ending. Rules A1 and A2 say how parsed records map onto columns.
 
 | Column           | FASTA                                    | FASTQ                     |
 | ---------------- | ---------------------------------------- | ------------------------- |

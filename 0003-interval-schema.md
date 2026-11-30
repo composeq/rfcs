@@ -39,7 +39,8 @@ A **tiling** is a disjoint table, unstranded or on the same strand, whose rows
 cover the extent of each contig with neither gap nor overlap.
 
 A **uniform tiling** is a tiling whose intervals all have the same width, with
-the exception of the last on each contig, which truncated at the contig length.
+the exception of the last on each contig, which is truncated at the contig
+length.
 
 The **disjoin** of a set of intervals, unstranded or on the same strand, is the
 set of non-overlapping intervals obtained by cutting the input intervals at
@@ -115,7 +116,7 @@ A1. **Text.** Fields are tab-separated. A producer MAY accept runs of spaces as
     of standard columns comes from the declaration, not from the first line. The
     declaration is a projection of the line: a line with fewer fields than
     declared is an error, and fields past it are not in the stream unless kept
-    in `rest` (rule 10).
+    in `rest` (rule A4).
 
 A2. **Standard columns.** BED's first twelve columns map to these columns of the
     type, under these names whatever the source calls them (UCSC's `chromStart`
@@ -125,12 +126,12 @@ A2. **Standard columns.** BED's first twelve columns map to these columns of the
     | ------- | ----------------------------- | -------------- | -------- | ----------------------------------------------------------------------- |
     | 1–3     | `chrom`, `start`, `end`       | (rule 1)       | no       | as written; the text is 0-based half-open                               |
     | 4       | `name`                        | string         | yes      | `.` → null; an identifier with no uniqueness guarantee                  |
-    | 5       | `score`                       | integer        | yes      | `.` → null; `0` is a value (rule 9)                                     |
+    | 5       | `score`                       | integer        | yes      | `.` → null; `0` is a value (rule A3)                                    |
     | 6       | `strand`                      | string         | yes      | `.` → null; `+` and `-` kept                                            |
     | 7, 8    | `thick_start`, `thick_end`    | integer        | yes      | position columns (rule 3); a value equal to `start` or `end` is a value |
-    | 9       | `item_rgb`                    | list<uint8>[3] | yes      | `r,g,b` → three bytes; `0` → `[0,0,0]` (rule 9)                         |
+    | 9       | `item_rgb`                    | list<uint8>[3] | yes      | `r,g,b` → three bytes; `0` → `[0,0,0]` (rule A3)                        |
     | 10      | —                             |                |          | `blockCount` has no column; it is the length of `block_sizes`           |
-    | 11, 12  | `block_sizes`, `block_starts` | list<integer>  | yes      | rule 4; rule 9                                                          |
+    | 11, 12  | `block_sizes`, `block_starts` | list<integer>  | yes      | rule 4; rule A3                                                         |
 
     A producer emits the standard columns the source has (BED6 gives the first
     six) and MAY emit one the source lacks, as all null, when the caller asks.
@@ -159,7 +160,7 @@ A3. **Score, color and blocks.**
       as BEDv1 permits. Producers SHOULD use `List<Int64>`.
 
 A4. **Custom fields.** Fields past the standard columns are attribute columns
-    (rule 2) typed from an autoSql declaration (rule 12), a named set (rule 11),
+    (rule 2) typed from an autoSql declaration (rule A6), a named set (rule A5),
     or the caller. An empty field or a `.` is the placeholder: null in a
     non-string attribute, the value itself in a string one (RFC 0001 rule 10). A
     producer MAY keep the untyped remainder in a column `rest` of logical type
@@ -204,15 +205,14 @@ A6. **autoSql.** A producer that types attributes from autoSql MUST use this
 
     A name from autoSql keeps its spelling (RFC 0001 rule 14), except that the
     leading fields whose names are those of UCSC's `bedAsDef`, in order, are the
-    standard columns of rule 8. `object`, `table` and `simple` composites are
+    standard columns of rule A2. `object`, `table` and `simple` composites are
     not supported; a producer MUST report an error for them (TBD).
 
 A7. **bigBed.** `chrom`, `start` and `end` come from the record's chromosome id
     and `u32` positions. Of the record's `rest` string, the first
-    `definedFieldCount − 3` fields are the standard columns of rule 8; the
-    remainder is typed by an autoSql definition (rule 12) or kept as `rest`
-    (rule 10). A bigWig file can be represented using schema definition of
-    bedGraph (rule 11).
+    `definedFieldCount − 3` fields are the standard columns of rule A2; the
+    remainder is typed by an autoSql definition (rule A6) or kept as `rest`
+    (rule A4). bigWig is a signal format; RFC 0004 maps it.
 
 ## Motivation
 

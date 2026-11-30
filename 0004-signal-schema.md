@@ -29,18 +29,19 @@ identifier column. Independent signal tracks covering different zones can also
 be represented in a stream by using a join column to a zone table.
 
 **Zone form** (zone, `values`) is the form more suitable for array-oriented
-applications. Each zone is partitioned into contiguous "cells" representing run
-intervals along a track. A values list holds one element per cell, where cells
-corresponding to gaps are assigned null. Commonly, cells represent single
-nucleotides, bins of a fixed width, or a zone divided into a fixed number of
-equal or nearly-equal sized bins, so the bin edges are implicit and can be
+applications. Each zone is divided into "cells", and a values list holds one
+element per cell. In a dense row the cells cover the zone, and a gap is a cell
+with a null value; a sparse row may leave gaps out. Commonly, cells represent
+single nucleotides, bins of a fixed width, or a zone divided into a fixed number
+of equal or nearly-equal sized bins, so the bin edges are implicit and can be
 reconstructed. A `bin_size` column gives cells of a fixed width with a shorter
 last cell, and `block_starts` gives any other cells of a dense row. A sparse row
 may leave gaps out, as run form does, and gives its cells as `starts` and `ends`
 or as `block_starts` and `block_sizes`.
 
-A signal track's values may represent statistics derived from a collection of
-intervals or resampled a finer genomic signal raster onto a coarser grid.
+A signal track's values may be measurements, statistics derived from a
+collection of intervals, or a finer raster resampled onto a coarser grid (RFC
+0008).
 
 ## Specification
 
@@ -73,11 +74,11 @@ A **value column** holds a track's values. Other columns are attribute columns
 an operation that reads a signal table is told which columns are value columns
 by its caller (RFC 0008 rule 8).
 
-A table in interval form can hold several tracks either in (i) a **wide**
-layout, with one value column per track, which may be flat or in a nested
-structure, or in (ii) a **tidy** layout, with a single value column and a
-`track` column naming each row's track. A table in dense form can hold several
-tracks only in the **wide** layout.
+A table in run form can hold several tracks either in (i) a **wide** layout,
+with one value column per track, which may be flat or in a nested structure, or
+in (ii) a **tidy** layout, with a single value column and a `track` column
+naming each row's track. A table in zone form can hold several tracks only in
+the **wide** layout.
 
 Stranded tracks, which are simply pairs of tracks over the same zone interval
 associated with opposite strands, can be distinguished using the `strand` column
@@ -101,7 +102,7 @@ Each row corresponds to a run interval of a single value per track.
    defined on each. Zones are independent: runs of different zones MAY overlap.
    A producer SHOULD emit sufficient information about each zone to decode its
    extent, given contig lengths (0001 rule 17). A producer MUST emit `chrom`,
-   since it is also a locus column for each run interval. If zones extents are
+   since it is also a locus column for each run interval. If zone extents are
    not indicated, each unique contig in the table is considered a zone. If zones
    are more precise than whole contigs, it MUST also emit either:
 
@@ -134,7 +135,7 @@ Each row corresponds to a run interval of a single value per track.
    zero where the source has a gap, and MUST NOT leave out a run that the source
    gives a value of zero.
 
-6. **Multiple tracks.** A table in interval form MAY hold several tracks, using
+6. **Multiple tracks.** A table in run form MAY hold several tracks, using
    exactly one of two layouts:
 
    - (i) **wide** layout, with one value column per track. The value columns MAY
@@ -154,15 +155,16 @@ Each row corresponds to a zone and the tracks that cover it.
 | `block_starts`       | list of integer | dense explicit, or sparse relative | no                 | each cell's offset from the zone's start                                    |
 | `block_sizes`        | list of integer | sparse relative                    | no                 | each cell's width                                                           |
 | `bin_size`           | integer         | dense fixed width                  | no                 | the width of every cell but the last                                        |
+| `reversed`           | boolean         | optional                           | no                 | true when the row's lists run in reverse genomic order (rule 8)             |
 | *value columns* …    | list of numeric | one or more                        | no (elements: yes) | one element per cell                                                        |
 
-07. **Zones.** A table holds runs of one or more zones, with one or more tracks
-    defined on each. Zones are independent: runs of different zones MAY overlap.
-    A producer SHOULD emit sufficient information about each zone to decode its
-    extent, given contig lengths (0001 rule 17). A producer MUST emit `chrom`,
-    since it is also a locus column for each run interval. If zones extents are
-    not indicated, each unique contig in the table is considered a zone. If
-    zones are more precise than whole contigs, it MUST also emit either:
+07. **Zones.** Each row holds one zone, with one or more tracks defined on it.
+    Zones are independent: the zones of different rows MAY overlap. A producer
+    SHOULD emit sufficient information about each zone to decode its extent,
+    given contig lengths (0001 rule 17). A producer MUST emit `chrom`, the
+    contig of the row's zone. If zone extents are not indicated, each row's zone
+    is its whole contig. If zones are more precise than whole contigs, it MUST
+    also emit either:
 
     - (i) a join key to a companion zone table, `zone_id`.
     - (ii) the zone's start and end, (`start`, `end`) and optionally the zone's
@@ -170,9 +172,13 @@ Each row corresponds to a zone and the tracks that cover it.
 
 08. **Cells.** The list fields of a row, its cell coordinates and its value
     columns, have the same length *L*. Their elements MUST be in genomic order,
-    except in a row that RFC 0008 rule 12 has oriented. A row is **dense** when
-    its cells cover the zone, and **sparse** when they may leave gaps. It gives
-    its cells in exactly one of these ways:
+    or in reverse genomic order when the row's `reversed` column is true. A row
+    with `reversed` true is the genomic row with every list reversed, cell
+    coordinates included, so that element *i* of each list describes the same
+    cell. Reversing its lists again gives the genomic row, which the rest of
+    this rule decodes. Without a `reversed` column, every row is in genomic
+    order. A row is **dense** when its cells cover the zone, and **sparse** when
+    they may leave gaps. It gives its cells in exactly one of these ways:
 
     - *Dense, implicit*: includes none of the additional columns below. Cell *i*
       is interpreted as running from `start + floor(i·(end − start)/L)` to
@@ -196,7 +202,7 @@ Each row corresponds to a zone and the tracks that cover it.
     position of the zone not covered by a cell is a gap.
 
     Every way except the absolute one gives cells relative to the zone's `start`
-    and `end`. When a row names its zone only by a join key, its cells are
+    and `end`. When a row names its zone only by a join key, its cells can be
     decoded after joining it to the zone table. The five ways convert into one
     another without loss, so a consumer may support only some of them and
     convert the others first.
@@ -237,33 +243,33 @@ Each row corresponds to a zone and the tracks that cover it.
 
 ### Metadata
 
-14. Producers SHOULD set `composeq:schema` to the Scope table's value. This RFC
+15. Producers SHOULD set `composeq:schema` to the Scope table's value. This RFC
     defines one metadata key, `composeq:fill_oob`, and uses `composeq:base` and
     `composeq:fill` as RFC 0001 defines them.
 
 ### Mapping from formats
 
-15. **bedGraph.** A line `chrom chromStart chromEnd dataValue`, or a
+16. **bedGraph.** A line `chrom chromStart chromEnd dataValue`, or a
     bedGraph-type item of a bigWig section, maps to one run without change: the
     text is 0-based half-open, and an empty interval is kept. Lines that overlap
-    are an error (rule 2). The value is `Float32` unless the source says
+    are an error (rule 3). The value is `Float32` unless the source says
     otherwise.
 
-16. **wiggle.** Positions are 1-based. With the section's `span` (default 1), a
+17. **wiggle.** Positions are 1-based. With the section's `span` (default 1), a
     `variableStep` item at position *p* is the run `[p − 1, p − 1 + span)`, and
     the *i*-th item (from 0) of a `fixedStep` section with `start = s` and
     `step` is the run `[s − 1 + i·step, s − 1 + i·step + span)`. Each item is
     one run; a producer MUST NOT merge a section into one run. A section with
-    `span > step` describes overlapping runs and is an error (rule 2). bigWig
+    `span > step` describes overlapping runs and is an error (rule 3). bigWig
     stores the same section types and maps the same way.
 
-17. **bigWig zoom levels.** A zoom record
+18. **bigWig zoom levels.** A zoom record
     `(chromId, start, end, validCount, minVal, maxVal, sumData, sumSquares)`
-    maps to one run of value columns `bases_covered`, `min`, `max`, `sum` and
-    `sum_squares`, each widened to `Float64`, with `nan_count` null because the
-    record does not count its NaN bases. A producer MUST pass records through
-    with their own extents and MUST NOT re-bin them; records with
-    `validCount = 0` are absent from the file and MUST NOT be invented. The
+    maps to one run of value columns `bases_covered` as `Int64`, and `min`,
+    `max`, `sum` and `sum_squares`, each widened to `Float64`, with `nan_count`
+    null because the record does not count its NaN bases. A producer MUST pass
+    records through with their own extents and MUST NOT re-bin them; records
+    with `validCount = 0` are absent from the file and MUST NOT be invented. The
     level a table came from and its reduction size are facts about the source
     (0001 rule 16).
 
@@ -308,7 +314,7 @@ surveyed produces or consumes such rows.
 **No data as an absent row, not a zero row.** bigWig defines it that way, and a
 reader cannot recover the distinction once zeros are written. The alternative,
 densifying to 0 as rtracklayer, pyrle and D4 do, moves a modeling choice into
-the reader. Requiring producers to keep explicit zero rows (rule 3) costs
+the reader. Requiring producers to keep explicit zero rows (rule 5) costs
 nothing and follows 0001, Scope.
 
 **One logical type for integer and float values.** The alternative, a separate
@@ -408,11 +414,11 @@ present (see Future possibilities).
 **No bin table of its own.** An earlier draft had a fourth schema, a table of
 uniform bins, and a rule making a value column beside it a "bin-aligned" track.
 Both were restatements: the bins are an interval table under a tiling
-constraint, now RFC 0003's Tilings, and a value column beside them is the
-interval form (rule 1) whose rows happen to tile the genome. Whether a signal
-table is dense over the genome is a fact a consumer can check, not a form to
-declare. Truncating the last tile rather than dropping (clodius) or padding
-(multivec) it is argued in RFC 0003.
+constraint, now RFC 0003's Tilings, and a value column beside them is the run
+form (rule 1) whose rows happen to tile the genome. Whether a signal table is
+dense over the genome is a fact a consumer can check, not a form to declare.
+Truncating the last tile rather than dropping (clodius) or padding (multivec) it
+is argued in RFC 0003.
 
 **Doing nothing.** oxbow and datafusion-bio-formats would stay compatible on the
 interval columns by accident, and every ML loader would keep its own fill
@@ -472,7 +478,7 @@ name for the two means and the merge identity named here but defined in RFC
     reduction level out of band rather than in metadata; make `start`/`end`
     `Int64`.
   - Text bedGraph through the BED reader already uses `Int64` and `Float32`; add
-    the `composeq:base` labels and keep `Float32` (rule 2).
+    the `composeq:base` labels and keep `Float32` (rule 4).
   - Remove or align the legacy `Field::Value` → `Float64` mapping.
   - `coords="11"` output stays available as the labeled alternative (0001 rule
     4).
@@ -548,7 +554,7 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
 ## What would make this a mistake
 
 - **Tensor consumers fill anyway.** If loaders always call `fill_null` with a
-  value of their own, `composeq:fill` (rule 10) is advice nobody reads; NaN in
+  value of their own, `composeq:fill` (rule 9) is advice nobody reads; NaN in
   the buffer with no validity bitmap would have been simpler.
 - **Integer and float values in one logical type cause more casts than they
   save,** for example `UNION` failures between depth and normalized tracks that
@@ -580,7 +586,7 @@ The suite provides inputs and expected Arrow IPC outputs. Fixtures:
    need to (rule 5)?
 
 4. **Out-of-band track facts.** What a producer exposes beside a multi-track
-   stream (source, units, description), and in what shape (rule 18).
+   stream (source, units, description), and in what shape (0001 rule 16).
 
 5. **Statistic names.** Rule 13 requires an unambiguous name and defers
    definitions to RFC 0008. Should this RFC list the names RFC 0008 defines, so
