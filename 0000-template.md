@@ -23,12 +23,6 @@ as described in RFC 2119 / RFC 8174, and only in the Specification section.
 
 One paragraph. What is being specified or changed, in plain terms.
 
-## Motivation
-
-State the problem before the solution. What goes wrong today, and for whom?
-Concrete examples (two projects that disagree, a query that gives different
-answers on different engines) are worth more than general arguments.
-
 ## Specification
 
 The normative part. Precise enough that someone could implement it, or write a
@@ -37,6 +31,12 @@ conformance test for it, without reading anything else in this document.
 For a schema RFC, the contract is the Arrow stream. Specify column names, types,
 nullability and the meaning of each field. Leave storage formats (Parquet,
 Lance, Vortex) out of scope.
+
+## Motivation
+
+State the problem before the solution. What goes wrong today, and for whom?
+Concrete examples (two projects that disagree, a query that gives different
+answers on different engines) are worth more than general arguments.
 
 ## Rationale and alternatives
 

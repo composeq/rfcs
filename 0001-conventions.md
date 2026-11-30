@@ -16,11 +16,11 @@ We define the conventions shared by CompoSeq schema RFCs. They are:
 
 - the canonical names of the columns that specify the location of genomic data
   records on reference sequences;
-- the logical types of columns, and the physical Arrow types that fulfill
-  those logical types;
+- the logical types of columns, and the physical Arrow types that fulfill those
+  logical types;
 - a canonical coordinate convention, and a method to declare an alternative
   convention;
-- conventions around Arrow streams: batch size as an upper bound, lookup by 
+- conventions around Arrow streams: batch size as an upper bound, lookup by
   name, list child names, and nullable flags;
 - the semantics of null in nullable columns, and fill-in values when
   transferring numeric arrays to tensors;
@@ -31,31 +31,6 @@ We define the conventions shared by CompoSeq schema RFCs. They are:
   metadata, and what information should stay out of band.
 
 The contract, as in every CompoSeq schema, is the Arrow stream.
-
-## Motivation
-
-The prior-art surveys for alignments, variants, annotations, intervals and
-signal found that most of the hard choices in each schema are the same choice,
-made once per format. The member projects make that choice differently today:
-
-- **Locus columns.** oxbow calls the reference sequence `rname` in alignments,
-  `seqid` in GFF and `chrom` in BED and VCF. datafusion-bio-formats calls it
-  `chrom` everywhere.
-- **Coordinates.**
-  - oxbow and polars-bio default to 1-based output, polars-bio even for BED. The
-    datafusion-bio-formats Rust library defaults to 0-based.
-  - Only datafusion-bio-formats records the choice in the data, and as a single
-    boolean. A Parquet file written by the other readers doesn't say which
-    convention its positions use.
-- **Position types.** oxbow uses `Int32` for alignments and GFF, `Int64` for BED
-  and bedGraph, and `UInt32` for bigWig and bigBed.
-- **Null.** Several readers turn a value they cannot parse into null, which is
-  indistinguishable from a value that was absent in the source. Examples: oxbow
-  for VCF INFO values, SAM tags and GFF attributes, and duckhts for type
-  mismatches.
-- **Columns that vary from source to source.** SAM tags alone are represented
-  six ways across projects: a struct of declared tags, top-level columns, a map
-  of strings, a list of pairs, a joined string, and a typed union.
 
 ## Specification
 
@@ -74,8 +49,13 @@ they do, is out of scope.
 
 A schema represents a value in an Arrow type natural to it rather than in the
 form a source serializes it in. A representation that needs outside context, a
-full pass over the input, or a normalization choice is a *derived representation*: 
-a separate operation.
+full pass over the input, or a normalization choice is a *derived
+representation*: a separate operation.
+
+Note that when a schema RFC states that a producer MUST emit a column, it is
+referring to the full table it can produce. A consumer MAY request a projection
+that leaves out required columns, and a producer MUST return exactly the
+requested columns. The projected table is still conforming.
 
 ### Locus columns
 
@@ -93,11 +73,11 @@ parent.
    another (an alignment and its mate) keeps the names of rule 1 for its own
    locus and prefixes them for the other with the relation (`mate_chrom`,
    `mate_start`); the schema RFC names the prefix. A record that maps to several
-   loci, none of them primary (a BEDPE row, a Hi-C contact), suffixes
-   every locus column with a 1-based slot index (`chrom1`, `start1`, …,
-   `chrom2`, …) and uses no bare locus names; what the slots mean, whether they
-   are ordered, and how many there are is the schema RFC's to say. A record with
-   a variable number of loci (a walk) is out of scope for this RFC (see Future
+   loci, none of them primary (a BEDPE row, a Hi-C contact), suffixes every
+   locus column with a 1-based slot index (`chrom1`, `start1`, …, `chrom2`, …)
+   and uses no bare locus names; what the slots mean, whether they are ordered,
+   and how many there are is the schema RFC's to say. A record with a variable
+   number of loci (a walk) is out of scope for this RFC (see Future
    possibilities).
 
 ### Coordinates
@@ -144,9 +124,8 @@ parent.
 8. **`strand`** is a string restricted to `+`, `-` and `?`, with the physical
    types of rule 7. `?` means the record lives on a strand but which one is not
    known. Null means strand does not apply to the record, or was not recorded
-   (`.` in BED and GFF, `*` in GRanges); a source with no strand information
-   may give a whole column of nulls.
-   Producers MUST NOT turn a `?` into a null.
+   (`.` in BED and GFF, `*` in GRanges); a source with no strand information may
+   give a whole column of nulls. Producers MUST NOT turn a `?` into a null.
 
 9. **Floating-point values** keep the precision of the source where it has one
    (`Float32` for bigWig values and BCF `Float` fields); for a text source the
@@ -158,22 +137,25 @@ parent.
     nothing else. Null MUST NOT be used to silently denote a parse failure or to
     denote a censored value.
 
+    - A declared field absent from a record MUST be emitted as null.
     - For a scalar field, a source format's "no value" placeholder MUST
       translate to null when it lies outside the field's domain as defined by
-      the source format (`.` in a number, `*` in a name, MAPQ 255 in a 0–254 quality).
+      the source format (`.` in a number, `*` in a name, MAPQ 255 in a 0–254
+      quality).
     - For a field that represents a collection of values (VCF ID and ALT, a GFF3
       `Parent` list, GFF column 9), a source format's "no value" placeholder
-      SHOULD translate to an empty list, not a null, unless a schema RFC specifies
-      otherwise.
+      SHOULD translate to an empty list, not a null, unless a schema RFC
+      specifies otherwise.
     - If a "no value" placeholder is itself a valid value of the field
       (narrowPeak's `-1`, TLEN `0`) it MUST be kept, because it could represent
       data. Each schema RFC lists its formats' placeholders and says which case
       each is.
 
-11. **Errors.** A producer that cannot parse, decode or represent a value MUST
-    fail with an error, never emit null or a substitute. A relaxed mode that
-    turns such values into null is not defined by this RFC (see Future
-    possibilities).
+11. **Errors.** A producer that cannot parse, decode or represent a value in its
+    declared type MUST fail with an error, never emit null or a substitute. A
+    field of the source that no column of the stream declares MAY be dropped. A
+    relaxed mode that turns such values into null is not defined by this RFC
+    (see Future possibilities).
 
 12. **Nulls at tensor hand-off.** A consumer that hands a numeric column to a
     tensor library, which cannot take nulls, MUST first write a fill into every
@@ -185,27 +167,29 @@ parent.
 ### Variable columns
 
 13. **Variable columns.** A schema may have columns whose presence, names or
-    types are not fixed by the schema but vary from one source to another (SAM
-    tags, VCF INFO and FORMAT keys, GFF attributes, BED columns past the
-    standard ones). Which of them a stream carries, and with what types, MUST be
-    fixed for the whole stream: the schema of the first batch is the schema of
-    every batch. A declared column absent from a record is null; a value that
-    does not fit the declared type is an error (rule 11). How a producer
-    arrives at the declaration is its own concern. Each schema RFC says which
-    types such a column may have, and the shape of a column that gathers the
-    undeclared remainder if one is offered; a value neither declared nor
-    gathered is not in the stream. Such a column holds what no other column
-    of the row holds, is never null (an empty container when nothing
-    remains), and is named `<struct>_other` beside the struct it complements,
-    or `rest` where the declared part is positional top-level columns; its
-    container shape and value text are the format's. Variable columns of an open-ended
-    set SHOULD be nested in one struct (`tags`, `info`, `attributes`) so that a
-    source's own keys never collide with the schema's columns; a set the format
-    itself fixes (BED's standard columns) can be flat.
+    types are not fixed by the schema but vary from one source to another (e.g.,
+    SAM tags, VCF INFO and FORMAT keys, GFF attributes, BED columns past the
+    standard ones). The variable columns a stream carries, and their types, MUST
+    be fixed for the whole stream so that schemas match across batches. An
+    open-ended set of related variable columns SHOULD be nested in one struct
+    (`tags`, `info`, `attributes`) so that a source's other fields do not
+    collide with the schema's columns. If a source format fixes the set of
+    possible variable columns (as BED's standard columns), the layout MAY be
+    flat.
+
+    How a producer arrives at the declaration of variable columns is its own
+    concern. Each schema RFC describes the types that a variable column may
+    have. A schema RFC MAY further define the shape of an opt-in **remainder
+    column** that gathers undeclared fields from the same locations in the
+    source. A remainder column MUST hold only fields that no declared column
+    holds. The remainder column is never null: its value is an empty container
+    when nothing remains for a given record. Its name and shape is set by the
+    schema RFC. It should mirror the layout of the variable columns it
+    complements (top-level or nested).
 
 ### Names
 
-14. **Style.** Column and struct-field names a CompoSeq schema defines are
+14. **Style.** Column and struct-field names a CompoSeq schema defines SHOULD be
     lowercase `snake_case` and descriptive (`quality_scores`, not `qual`). Keys
     from the source's own vocabulary keep their spelling (`NM`, `DP`, `GT`, GFF
     attribute keys).
@@ -230,18 +214,43 @@ parent.
     keys below; a schema or kernel RFC MAY define further hints of the same kind
     and MUST document any key it uses.
 
-    | Key                | On                   | Value                                                         | When absent          |
-    | ------------------ | -------------------- | ------------------------------------------------------------- | -------------------- |
-    | `composeq:base`    | start and single-position fields | `"1"` for 1-based output (rule 4)                             | Canonical (rule 3)   |
-    | `composeq:fill`    | numeric fields, or the list field of a list of numbers | the fill to write into null slots at tensor hand-off (rule 12) | The consumer chooses |
-    | `composeq:schema`  | the schema           | the schema's name and version, e.g. `sequence/0.1`            | Unknown schema       |
+    | Key               | On                                                     | Value                                                          | When absent          |
+    | ----------------- | ------------------------------------------------------ | -------------------------------------------------------------- | -------------------- |
+    | `composeq:base`   | start and single-position fields                       | `"1"` for 1-based output (rule 4)                              | Canonical (rule 3)   |
+    | `composeq:fill`   | numeric fields, or the list field of a list of numbers | the fill to write into null slots at tensor hand-off (rule 12) | The consumer chooses |
+    | `composeq:schema` | the schema                                             | the schema's name and version, e.g. `sequence/0.1`             | Unknown schema       |
 
     A producer SHOULD set `composeq:schema`.
 
-    Other facts about a source (a SAM or VCF header, GFF
-    directives, field definitions, a sample sheet, a kernel's parameters) MUST
-    NOT be put in the stream's metadata; a producer SHOULD expose them through a
-    side channel next to it, in a shape the schema RFC MAY specify.
+    Other facts about a source (a SAM or VCF header, GFF directives, field
+    definitions, a sample sheet, a kernel's parameters) MUST NOT be put in the
+    stream's metadata; a producer SHOULD expose them through a side channel next
+    to it, in a shape the schema RFC MAY specify.
+
+## Motivation
+
+The prior-art surveys for alignments, variants, annotations, intervals and
+signal found that most of the hard choices in each schema are the same choice,
+made once per format. The member projects make that choice differently today:
+
+- **Locus columns.** oxbow calls the reference sequence `rname` in alignments,
+  `seqid` in GFF and `chrom` in BED and VCF. datafusion-bio-formats calls it
+  `chrom` everywhere.
+- **Coordinates.**
+  - oxbow and polars-bio default to 1-based output, polars-bio even for BED. The
+    datafusion-bio-formats Rust library defaults to 0-based.
+  - Only datafusion-bio-formats records the choice in the data, and as a single
+    boolean. A Parquet file written by the other readers doesn't say which
+    convention its positions use.
+- **Position types.** oxbow uses `Int32` for alignments and GFF, `Int64` for BED
+  and bedGraph, and `UInt32` for bigWig and bigBed.
+- **Null.** Several readers turn a value they cannot parse into null, which is
+  indistinguishable from a value that was absent in the source. Examples: oxbow
+  for VCF INFO values, SAM tags and GFF attributes, and duckhts for type
+  mismatches.
+- **Columns that vary from source to source.** SAM tags alone are represented
+  six ways across projects: a struct of declared tags, top-level columns, a map
+  of strings, a list of pairs, a joined string, and a typed union.
 
 ## Rationale and alternatives
 
@@ -261,9 +270,9 @@ labeled every position column with its index base (`"0"` or `"1"`) and required
 consumers that combine inputs to check the labels. Both were more than the
 mission needs. Since an unlabeled column is canonical, a `"0"` label carries no
 information; only 1-based output needs a mark, and only on `start` and `pos`,
-because `end` is the same number either way. And no consumer can be required to check a
-label that Polars and DuckDB drop on import (tested 2026-11-17 with pyarrow
-26.0.1, Polars 2.1.0, DuckDB 2.0.0, DataFusion 55.0.0: only pyarrow and
+because `end` is the same number either way. And no consumer can be required to
+check a label that Polars and DuckDB drop on import (tested 2026-11-17 with
+pyarrow 26.0.1, Polars 2.1.0, DuckDB 2.0.0, DataFusion 55.0.0: only pyarrow and
 DataFusion keep field metadata, and both lose it on some operation). So rule 4
 says what 1-based output is for, a caller's own query echo, and forbids storing
 it: the data that survives engines is canonical by construction. The
@@ -272,16 +281,16 @@ its users rely on; the cost of keeping it is one key and one MUST NOT.
 
 **`end` despite being a reserved word.** `end` must be quoted in DuckDB SQL and
 often in DataFusion (`SELECT "end"`), which is a cost every query on these
-schemas pays. The alternatives (`stop`, `end_pos`) would break the one locus convention
-the member projects already share (bioframe, polars-bio, GIQL, oxbow), and the
-transpilers already quote it.
+schemas pays. The alternatives (`stop`, `end_pos`) would break the one locus
+convention the member projects already share (bioframe, polars-bio, GIQL,
+oxbow), and the transpilers already quote it.
 
 **One locus convention, so that engines need no per-format code.** A region
-filter, a tile cache or a containment check written against `chrom`, `start`
-and `end` serves every schema built on this RFC. One predicate (`end > s AND
-start < e`, with `start >= a` to assign a record to the tile it starts in)
-answered region queries over alignments, signal, intervals, features and
-variants in a browser engine built on these schemas (2026-11-23), with no
+filter, a tile cache or a containment check written against `chrom`, `start` and
+`end` serves every schema built on this RFC. One predicate
+(`end > s AND start < e`, with `start >= a` to assign a record to the tile it
+starts in) answered region queries over alignments, signal, intervals, features
+and variants in a browser engine built on these schemas (2026-11-23), with no
 format-specific code. That is what rule 1 fixing the names, rather than
 recommending them, is for.
 
@@ -305,8 +314,8 @@ meaning narrow but DLPack rejects arrays with nulls. An earlier draft had
 producers write a fill under their nulls and promised zero-copy hand-off; `take`
 and a Parquet round trip overwrite that fill with 0 while keeping the key, so
 the promise held only for fresh output. Writing the fill at hand-off costs one
-pass over the null slots, which the producer-written fill also paid, and
-depends on nothing a producer or kernel did. The measurements behind this (which pyarrow
+pass over the null slots, which the producer-written fill also paid, and depends
+on nothing a producer or kernel did. The measurements behind this (which pyarrow
 operations keep a fill under nulls and which replace it) are recorded with the
 signal schema's dense form, the column this bites.
 
@@ -342,19 +351,19 @@ output and fails after the first engine. A side channel makes the dependency
 visible, and keeps the stream's metadata small enough that dropping it costs
 nothing.
 
-**One rule for catch-alls.** The schema RFCs each shaped their catch-all
-after the format: one string of remaining fields for BED, maps for SAM tags
-and INFO keys, a list of pairs for GFF attributes whose keys repeat. What they
-share is rule 13's: a remainder, so that nothing is in the stream twice; never
-null, since "nothing undeclared" is a value and not an absence; and a name
-that says which declared struct it completes. An earlier draft left the names
-to each RFC, and they drifted four ways.
+**One rule for catch-alls.** The schema RFCs each shaped their catch-all after
+the format: one string of remaining fields for BED, maps for SAM tags and INFO
+keys, a list of pairs for GFF attributes whose keys repeat. What they share is
+rule 13's: a remainder, so that nothing is in the stream twice; never null,
+since "nothing undeclared" is a value and not an absence; and a name that says
+which declared struct it completes. An earlier draft left the names to each RFC,
+and they drifted four ways.
 
 **Natural values (Scope).** RFC 0002 already decodes Phred+33 quality strings
 into integers. The cost is decoding work in producers, plus a commitment about
 meaning: qualities are integers. The gain is that no schema RFC has to define
-codecs. The boundary (no outside context, no full pass, no choice)
-keeps the principle from absorbing representations that depend on context.
+codecs. The boundary (no outside context, no full pass, no choice) keeps the
+principle from absorbing representations that depend on context.
 
 **Doing nothing.** Each schema RFC would settle these questions for its own
 formats. The surveys show what that produces: the same member project with three
@@ -405,8 +414,8 @@ themselves:
   - emit `Int64` positions (currently `Int32` for alignments and GFF, `UInt32`
     for bigWig and bigBed);
   - keep `?` distinct from null in GFF strand;
-  - fail instead of emitting null for INFO values, SAM tags and GFF
-    attributes it cannot parse.
+  - fail instead of emitting null for INFO values, SAM tags and GFF attributes
+    it cannot parse.
 
   These are breaking changes and need a matching version bump.
 
@@ -438,8 +447,8 @@ Each schema RFC's conformance suite includes these checks for its columns:
   and filling its nulls at hand-off with the declared value gives the same
   tensor whether or not the stream was written to Parquet;
 - `strand` keeps `?` and maps `.` to null;
-- a stream whose `nullable` flags differ from the table, and whose batches
-  vary in size, is accepted.
+- a stream whose `nullable` flags differ from the table, and whose batches vary
+  in size, is accepted.
 
 ## What would make this a mistake
 
@@ -499,11 +508,11 @@ Each schema RFC's conformance suite includes these checks for its columns:
 
   The cost is engine support. Struct columns are second-class in SQL engines
   today: predicate pushdown, statistics and joins on struct fields are weaker
-  than on flat columns, and DuckDB decodes extension types to their storage
-  type on import. GeoArrow faced the same situation and answered it with both a
+  than on flat columns, and DuckDB decodes extension types to their storage type
+  on import. GeoArrow faced the same situation and answered it with both a
   native struct encoding and a serialized escape hatch (WKB), then got engines
-  to adopt the type. The same path applies here: the extension type is the model,
-  the flat columns of this RFC are the projection that engines already
+  to adopt the type. The same path applies here: the extension type is the
+  model, the flat columns of this RFC are the projection that engines already
   understand, and the mapping between the two is mechanical. Until the type
   exists, a table-level metadata key naming a table's locus columns, modeled on
   GeoParquet's `primary_column`, would give engines most of the recognition at
