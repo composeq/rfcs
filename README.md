@@ -27,3 +27,10 @@ treats the file formats as mappings onto it; each kernel RFC defines one
 operation, with transforms on its input or output left to the caller. The
 choices an author is least sure of are listed under "Unresolved questions";
 "(TBD)" in the text marks a fact about a format still to be verified.
+
+## Markdown formatting
+
+```sh
+uvx --with mdformat-gfm --with mdformat-frontmatter mdformat --wrap 80 --number {files}
+```
+
