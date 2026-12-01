@@ -265,29 +265,29 @@ Each row corresponds to a zone and the tracks that cover it.
 
 ### Mapping from formats
 
-16. **bedGraph.** A line `chrom chromStart chromEnd dataValue`, or a
-    bedGraph-type item of a bigWig section, maps to one run without change: the
-    text is 0-based half-open, and an empty interval is kept. Lines that overlap
-    are an error (rule 3). The value is `Float32` unless the source says
-    otherwise.
+A1. **bedGraph.** A line `chrom chromStart chromEnd dataValue`, or a
+bedGraph-type item of a bigWig section, maps to one run without change: the
+text is 0-based half-open, and an empty interval is kept. Lines that overlap
+are an error (rule 3). The value is `Float32` unless the source says
+otherwise.
 
-17. **wiggle.** Positions are 1-based. With the section's `span` (default 1), a
-    `variableStep` item at position *p* is the run `[p − 1, p − 1 + span)`, and
-    the *i*-th item (from 0) of a `fixedStep` section with `start = s` and
-    `step` is the run `[s − 1 + i·step, s − 1 + i·step + span)`. Each item is
-    one run; a producer MUST NOT merge a section into one run. A section with
-    `span > step` describes overlapping runs and is an error (rule 3). bigWig
-    stores the same section types and maps the same way.
+A2. **wiggle.** Positions are 1-based. With the section's `span` (default 1), a
+`variableStep` item at position *p* is the run `[p − 1, p − 1 + span)`, and
+the *i*-th item (from 0) of a `fixedStep` section with `start = s` and
+`step` is the run `[s − 1 + i·step, s − 1 + i·step + span)`. Each item is
+one run; a producer MUST NOT merge a section into one run. A section with
+`span > step` describes overlapping runs and is an error (rule 3). bigWig
+stores the same section types and maps the same way.
 
-18. **bigWig zoom levels.** A zoom record
-    `(chromId, start, end, validCount, minVal, maxVal, sumData, sumSquares)`
-    maps to one run of value columns `bases_covered` as `Int64`, and `min`,
-    `max`, `sum` and `sum_squares`, each widened to `Float64`, with `nan_count`
-    null because the record does not count its NaN bases. A producer MUST pass
-    records through with their own extents and MUST NOT re-bin them; records
-    with `validCount = 0` are absent from the file and MUST NOT be invented. The
-    level a table came from and its reduction size are facts about the source
-    (RFC 0001 rule 16).
+A3. **bigWig zoom levels.** A zoom record
+`(chromId, start, end, validCount, minVal, maxVal, sumData, sumSquares)`
+maps to one run of value columns `bases_covered` as `Int64`, and `min`,
+`max`, `sum` and `sum_squares`, each widened to `Float64`, with `nan_count`
+null because the record does not count its NaN bases. A producer MUST pass
+records through with their own extents and MUST NOT re-bin them; records
+with `validCount = 0` are absent from the file and MUST NOT be invented. The
+level a table came from and its reduction size are facts about the source
+(RFC 0001 rule 16).
 
 ## Rationale and alternatives
 
@@ -438,7 +438,7 @@ statistics left to RFC 0008.
   a mask column after all.
 - **bigWig zoom records turn out to be unaligned often enough** that zoom-level
   tables cannot serve as a tiled pyramid without recomputation, in which case
-  rule 18 should have required bin alignment from the start.
+  rule A3 should have required bin alignment from the start.
 - **Loaders need the tensor layout after all**, because stacking a per-track
   struct into `[L, T]` (one copy per batch) turns out to cost more than the
   forward pass tolerates; then the tensor annotation should have stayed

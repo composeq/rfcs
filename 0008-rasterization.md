@@ -234,7 +234,7 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     | --------------- | ------------------------------------------------------------------------------------------ | ------------------- |
     | `value`         | the identity: the one value that every base of the cell holds                              | the track's type    |
     | `bases_covered` | the number of bases that have a value, NaN included (UCSC `validCount`)                    | `Int64`             |
-    | `nan_count`     | the number of bases whose value is NaN; null when the source cannot say (RFC 0004 rule 18) | `Int64`, nullable   |
+    | `nan_count`     | the number of bases whose value is NaN; null when the source cannot say (RFC 0004 rule A3) | `Int64`, nullable   |
     | `sum`           | the sum of the numeric values                                                              | `Float64`           |
     | `sum_squares`   | the sum of their squares                                                                   | `Float64`           |
     | `min`, `max`    | the smallest and largest numeric value; null when there is none                            | `Float64`, nullable |
