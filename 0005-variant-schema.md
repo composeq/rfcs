@@ -12,25 +12,31 @@ supersedes:
 
 ## Summary
 
-Define one Arrow schema, **Variant 0.1**, for a variant call record: a **locus**
-(`chrom`, `start`, `end`, from RFC 0001), the **alleles** at it (`ref` and a
-list `alt`, which allele indices refer to), **observations** of those alleles
-in samples (genotypes, with per-allele phase), and attributes at three levels:
-of the record (`id`, `qual`, `filter`, INFO), of an allele (INFO `Number=A`/`R`,
-parallel to `alt`), and of an observation (FORMAT). A record with no
-alternative allele is a reference-only site, and a record with no observations
-is a sites-only record; both are the type with a part empty, not a missing
-field.
+Define one Arrow schema, **Variant 0.1**, for a variant call record, each 
+consisting of three entity types: 
 
-VCF and BCF are a mapping onto this type, one row per record, with
+- a **locus** (`chrom`, `start`, `end`, from RFC 0001)
+- the **alleles** at that locus (`ref` and a list of `alt`)
+- **observations** of those alleles in samples (genotypes, with per-allele phase), 
+
+as well as attributes at three levels:
+
+  - attributes of the variant call record as a whole (`id`, `qual`, `filter`, INFO)
+  - attributes of an allele (INFO `Number=A`/`R`, parallel to `alt`)
+  - attributes of an observation (FORMAT). 
+  
+A record with no alternative allele is a reference-only site. A record with no 
+observations is a sites-only record.
+
+VCF and BCF can be mapped onto this type, one row per record, with
 multi-allelic records kept whole. Declared INFO fields are typed children of
-one `info` struct, and undeclared keys may be kept as raw text in a catch-all.
-Observations have two interconvertible forms, field-major (`genotypes`, one
-list per FORMAT key with one element per sample) and sample-major (`samples`,
-one struct per sample); producers must offer the field-major form. GT is
-decoded into allele indices with per-allele phase, the only lossless encoding
-of VCF 4.4+ genotypes. Sample names travel in the data. The header is exposed
-out of band.
+one `info` struct. Observations have two interconvertible forms: 
+
+- field-major (`genotypes`, one list per FORMAT key with one element per sample)
+- sample-major (`samples`, one struct per sample)
+
+GT is decoded into allele indices with per-allele phase, the only lossless encoding
+of VCF 4.4+ genotypes. The header is exposed out of band.
 
 ## Motivation
 
@@ -48,8 +54,7 @@ encoding and the genotype layouts.
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
-RFC 2119 / RFC 8174. This RFC follows RFC 0001; rules cited as "RFC 0001 rule
-*n*" are not restated here.
+RFC 2119 / RFC 8174.
 
 ### Scope
 
@@ -292,8 +297,10 @@ Integer MUST NOT be widened or narrowed; the reserved BCF values (−2³¹ … �
       between samples and between records.
     - The whole struct is null when GT is `.` or absent for the sample. A GT
       that does not parse is an error; alleles MUST NOT be dropped.
-    - An allele index past `len(alt)` is an error (TBD: or allowed, since VCF
-      4.5 local-allele files are not validated by every writer).
+    - An allele index is kept as written, even past `len(alt)`; a producer
+      MUST NOT check it against `alt`. A consumer that needs valid indices
+      checks them itself. An index that does not fit `Int32` is an error
+      (RFC 0001 rule 11).
 
 20. **Other genotype fields.** PS, LAA, LAD, LPL, LEN and every other FORMAT key
     are ordinary fields under rule 16. This RFC defines no dosage, phase-set or
@@ -410,8 +417,8 @@ and a REF-first list is a trivial projection.
 encodings. oxbow and Hail use empty-list/null/list; Glow and duckhts use
 `["PASS"]`. The empty list makes "passed" equal to "no failures", which is what
 it means, and lets `len(filter) == 0` test for PASS without a string compare.
-The Glow form keeps the literal text and survives `array_join` round trips; it
-is flagged for Review. GA4GH/ADAM's three booleans were not adopted because the
+The Glow form keeps the literal text and survives `array_join` round trips,
+but it makes one state a string to compare. GA4GH/ADAM's three booleans were not adopted because the
 failed names are needed anyway.
 
 **INFO in a struct.** RFC 0001 rule 13 recommends it. Top-level `INFO_*` columns
@@ -453,7 +460,9 @@ required because:
 
 Sample-major (Glow, Exon, BigQuery, duckhts `read_geno`) is easier to read one
 sample at a time and is the natural input to the long table; it stays as an
-option. Wide per-sample columns (oxbow's default, vcf2parquet, duckhts) put
+option. That most prior art is sample-major says which form people reach for
+first, which a producer's option serves, not which form the schema must
+guarantee. Wide per-sample columns (oxbow's default, vcf2parquet, duckhts) put
 sample names in the schema, which breaks schema equality across files and, at
 biobank scale, produces millions of Parquet column chunks. They remain as a
 projection (rule 22) because projecting one sample out of storage is where they
@@ -513,6 +522,12 @@ is lossless, is what noodles and htslib hand back, and is what oxbow and duckhts
 `read_geno` already emit. `phased[0]` carries the leading indicator so that a
 4.4 file round-trips; the inference for files that omit it follows the
 specification text.
+
+**Allele indices kept as written.** An index past `len(alt)` is malformed, but
+noodles and BCF's encoding accept it, and checking it would make a strict
+producer reject files every other reader opens. Like a GFF3 `Parent` that may
+not exist (RFC 0007), it is a relationship between fields that the schema
+records rather than validates.
 
 **`Int32` allele indices.** BCF allows up to 2³¹ − 2 alleles. `Int8` (VCF Zarr,
 scikit-allel) saves memory but caps alleles at 127, which large multi-allelic
@@ -607,11 +622,10 @@ what this RFC takes from each:
 
 ## Unresolved questions
 
-1. **Which genotype form is required.** This draft requires field-major. The
-   argument is the tensor roadmap and BCF's layout; the counter-argument is that
-   most prior art (Glow, Exon, BigQuery, duckhts) is sample-major.
-2. **`filter`:** empty list for PASS, or Glow's `["PASS"]`.
-3. **Allele index out of range** (rule 19): error, or kept.
+None at present. Earlier drafts asked which genotype form is required
+(field-major; see Rationale), whether `PASS` is an empty list or `["PASS"]`
+(an empty list; rule 8), and whether an allele index past `len(alt)` is an
+error (it is kept as written; rule 19).
 
 ## Conformance
 
@@ -650,9 +664,10 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   schema or on any field; no `info` child carries field metadata;
 - round trip: field-major → sample-major → field-major is the identity,
   `sample_id` included;
+- a GT allele index past `len(alt)` (`0/7` with one ALT), kept as written;
 - error cases: a non-integer in an Integer field, a Flag with a value, a GT with
-  an unparseable allele, a Number=A field with the wrong count, a POS past 2³¹ −
-  1 under `Int32`;
+  an unparseable allele or an index past 2³¹ − 1, a Number=A field with the
+  wrong count, a POS past 2³¹ − 1 under `Int32`;
 - the RFC 0001 checks (labels, 1-based output, nulls).
 
 ## Future possibilities
