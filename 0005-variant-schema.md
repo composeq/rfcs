@@ -14,54 +14,36 @@ supersedes:
 
 Define one Arrow schema, **Variant 0.1**, for a variant call record: a **locus**
 (`chrom`, `start`, `end`, from RFC 0001), the **alleles** at it (`ref` and a
-list `alt`, which allele indices refer to), **observations** of those alleles in
-samples (genotypes, with per-allele phase), and attributes at three levels: of
-the record (`id`, `qual`, `filter`, INFO), of an allele (INFO `Number=A`/`R`,
-parallel to `alt`), and of an observation (FORMAT). A record with no alternative
-allele is a reference-only site, and a record with no observations is a
-sites-only record; both are the type with a part empty, not a missing field. VCF
-and BCF are then a **mapping** onto this type, one row per record with
-multi-allelic records kept whole. INFO fields declared in the header are typed
-children of one `info` struct, with undeclared keys kept as raw text in a
-catch-all. Observations have two canonical, interconvertible **list forms**:
-field-major (`genotypes`, one list per FORMAT key with one element per sample)
-and sample-major (`samples`, one struct per sample); producers must offer the
-field-major form. GT is decoded into allele indices with per-allele phase, the
-only lossless encoding of VCF 4.4+ genotypes. Sample names travel in the data,
-as a `sample_id` child of either form. The stream carries only
-`composeq:schema`; the header, `##contig` lines included, and the field
-definitions are exposed out of band. The contract is the Arrow stream; storage
-is out of scope.
+list `alt`, which allele indices refer to), **observations** of those alleles
+in samples (genotypes, with per-allele phase), and attributes at three levels:
+of the record (`id`, `qual`, `filter`, INFO), of an allele (INFO `Number=A`/`R`,
+parallel to `alt`), and of an observation (FORMAT). A record with no
+alternative allele is a reference-only site, and a record with no observations
+is a sites-only record; both are the type with a part empty, not a missing
+field.
+
+VCF and BCF are a mapping onto this type, one row per record, with
+multi-allelic records kept whole. Declared INFO fields are typed children of
+one `info` struct, and undeclared keys may be kept as raw text in a catch-all.
+Observations have two interconvertible forms, field-major (`genotypes`, one
+list per FORMAT key with one element per sample) and sample-major (`samples`,
+one struct per sample); producers must offer the field-major form. GT is
+decoded into allele indices with per-allele phase, the only lossless encoding
+of VCF 4.4+ genotypes. Sample names travel in the data. The header is exposed
+out of band.
 
 ## Motivation
 
-VCF is the format with the widest spread of Arrow and columnar representations
-in the prior-art survey, and the member projects disagree on nearly every axis:
-
-- **Coordinates.** oxbow emits a 1-based `pos` and no `end`, so a region query
-  on its output cannot find a deletion or a gVCF block that starts before the
-  query window. datafusion-bio-formats emits `start`/`end`, 1-based closed by
-  default.
-- **ALT.** oxbow, Exon, duckhts and Glow use a list of strings.
-  datafusion-bio-formats joins ALTs with `|` into one string, and `ALT=.`
-  becomes `""`. The same crate's PGEN reader uses a list. A query such as
-  "records with more than one ALT" is written differently on each.
-- **Genotype layout.** oxbow's default puts every sample name into the Arrow
-  schema as a column, so two files with different cohorts have different
-  schemas. datafusion-bio-formats changes layout depending on whether the file
-  has one sample or several. Exon drops sample names entirely.
-- **GT.** datafusion-bio-formats, Exon and duckhts keep GT as text (`"0/1"`), so
-  allele counts need a string parser. oxbow decodes it. Glow and VCF Zarr decode
-  it but keep one phase flag per call, which cannot represent `0/1|2`.
-- **Missing values.** oxbow turns a value it cannot parse into null, which is
-  indistinguishable from `.`. An absent Flag is null in oxbow and Exon and
-  `false` in Glow, Hail and datafusion-bio-formats.
-- **Header.** datafusion-bio-formats keeps the header in Arrow metadata; oxbow
-  keeps none of it, so a table cannot be written back to VCF.
-
-RFC 0001 settles the coordinate, null, catch-all and metadata conventions. This
-RFC applies them to VCF and settles what is specific to variants: the columns,
-the INFO and FORMAT type mapping, the GT encoding and the genotype layouts.
+VCF has the widest spread of columnar representations of any format the
+member projects read, and they disagree on nearly every axis. Some emit a
+1-based `pos` and no `end`, so a region query cannot find a deletion that
+starts before the window. ALT is a list in some and a `|`-joined string in
+others. Some put every sample name into the Arrow schema, so two cohorts have
+different schemas. GT is kept as text, or decoded with one phase flag per call,
+which cannot represent `0/1|2`. An unparseable value and a `.` both become
+null. RFC 0001 settles the shared conventions; this RFC applies them to
+variants and settles the columns, the INFO and FORMAT type mapping, the GT
+encoding and the genotype layouts.
 
 ## Specification
 

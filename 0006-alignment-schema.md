@@ -29,31 +29,15 @@ stream; storage is out of scope.
 ## Motivation
 
 Alignments are the largest data in most pipelines, and the member projects
-already disagree about what an alignment table looks like:
-
-- **Names.** oxbow uses SAM's abbreviations in lowercase (`qname`, `rname`,
-  `pos`, `seq`, `qual`). datafusion-bio-formats uses descriptive names
-  (`name`, `chrom`, `start`, `sequence`, `quality_scores`). The same HiFi read
-  set read from FASTQ with RFC 0002 and from uBAM with oxbow gets different
-  column names, so every pipeline that accepts both needs a renaming step. RFC
-  0002 listed this as something that would make it a mistake.
-- **Placeholders.** oxbow turns MAPQ 255, POS 0 and `*` into null, but turns
-  SEQ `*` into `""`. datafusion-bio-formats keeps MAPQ 255 as a value, writes
-  QNAME `*` as the string `"*"`, and SEQ and QUAL `*` as `""`. A filter such as
-  `mapping_quality >= 30` gives different answers on the two engines.
-- **Positions.** oxbow emits `Int32`, datafusion-bio-formats `UInt32`. Both
-  default to 1-based output, and only one records that in metadata.
-- **Tags.** oxbow nests declared tags in a `tags` struct and widens integers to
-  `Int64`. datafusion-bio-formats makes one top-level column per requested tag,
-  maps `c C s S i` to `Int32` and `I` to `UInt32`, and errors when a value does
-  not fit. Both emit null for a tag they cannot parse. Neither keeps the tags
-  that were not declared.
-- **Quality.** Both keep the Phred+33 string, which RFC 0002 already replaced
-  with decoded integers for FASTQ.
-
-RFC 0001 settled the shared conventions. This RFC applies them to alignments
-and settles what is specific to SAM: the mate locus, the flag word, CIGAR,
-tags, and the header.
+disagree about what an alignment table looks like. Column names follow SAM's
+abbreviations in one reader and descriptive names in another, so the same read
+set read from FASTQ (RFC 0002) and from unaligned BAM gets different columns.
+SAM's placeholders (`*`, POS 0, MAPQ 255) become null in one reader and
+values or empty strings in another, so a filter such as
+`mapping_quality >= 30` gives different answers. Tags are nested or top-level,
+widened or not, and undeclared ones are dropped. RFC 0001 settles the shared
+conventions; this RFC applies them to alignments and settles what is specific
+to SAM: the mate locus, the flag word, CIGAR, tags and the header.
 
 ## Specification
 

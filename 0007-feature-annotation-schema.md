@@ -25,32 +25,15 @@ the Arrow stream.
 
 ## Motivation
 
-GFF3 and GTF are the formats in which gene models are distributed (Ensembl,
-GENCODE, RefSeq), and the flat row is the only layout every streaming reader
-can produce. Yet the prior-art survey found that no two readers agree on what
-a row contains:
-
-- **The attribute column** is a struct of discovered keys (oxbow, Glow, Hail,
-  rtracklayer), a map (Exon, duckdb-miint), a list of pairs
-  (datafusion-bio-formats, duckhts) or a raw string (bioframe). Struct and
-  per-key layouts make the schema depend on the file.
-- **Multiple values are lost.** GTF `tag`, which GENCODE repeats on most
-  transcripts, is reduced to one value by rtracklayer, ADAM, HTSeq and
-  pyranges by default. `Parent=a,b` becomes the single parent `"a,b"` in
-  ADAM, datafusion-bio-formats and duckdb-miint.
-- **Decoding is partial.** datafusion-bio-formats decodes `%2C` to `,` and
-  then joins repeated keys with `,`, so a literal comma and a separator are
-  indistinguishable; it does not decode `%25`. Glow decodes nothing.
-- **Phase** is `frame` in oxbow and `phase` in datafusion-bio-formats
-  regardless of input format. gtfparse turns a missing frame into `0`.
-  `?` strand collapses to null in oxbow and Exon.
-- **`##FASTA`** ends the scan only in duckhts; other readers skip the
-  sequence lines as parse failures, raise, or filter them heuristically.
-- **Discontinuous features** (CDS rows sharing one `ID`) are rejected by
-  gffutils by default, and no flat reader marks them.
-
-A user who joins a GENCODE table from one reader with a RefSeq table from
-another cannot rely on any of these being the same.
+GFF3 and GTF are the formats in which gene models are distributed, and the
+flat row is the only layout every streaming reader can produce. Yet readers
+disagree on what a row contains. Column 9 becomes a struct of discovered keys,
+a map, a list of pairs or a raw string, and the struct and per-key layouts make
+the schema depend on the file. Repeated values (GTF's `tag`, GFF3's
+`Parent=a,b`) are reduced to one, and percent-decoding is partial, so a
+literal comma and a separator cannot be told apart. A user who joins a GENCODE
+table from one reader with a RefSeq table from another cannot rely on the rows
+meaning the same thing.
 
 ## Specification
 
