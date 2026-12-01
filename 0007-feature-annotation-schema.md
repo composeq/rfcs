@@ -112,15 +112,11 @@ identity part empty, which is what most BED-like annotations are once given a
 
 3. **Coordinates.** GFF3 and GTF positions are 1-based closed. The canonical
    output is 0-based half-open (RFC 0001 rule 3): `start` is the text start
-   minus one, and `end` is the text end unchanged. A producer MAY emit 1-based
-   closed output on request (RFC 0001 rule 4). Every position column MUST
-   carry `composeq:base` (RFC 0001 rule 4). A text start greater than the
-   text end MUST be reported as an error. An end beyond the landmark's length
-   (GFF3 circular landmarks) MUST be kept. A GFF3 zero-length feature (text
-   start equal to text end, which the specification glosses as "to the right
-   of the indicated base", an insertion point) MUST become the empty interval
-   `[end, end)`, not the length-one interval the arithmetic above would give;
-   RFC 0003 rule 2 allows it.
+   minus one, and `end` is the text end. A text start equal to the text end
+   is a one-base feature. A text start greater than the text end MUST be
+   reported as an error. An end beyond the landmark's length (GFF3 circular
+   landmarks) MUST be kept. A producer MAY emit 1-based closed output on
+   request, labeled as RFC 0001 rule 4 says.
 
 4. **`chrom`** is column 1, percent-decoded (rule 16). A producer MAY emit it
    as a dictionary, in an order the caller chooses (RFC 0001 rule 7); the
@@ -308,6 +304,14 @@ identity part empty, which is what most BED-like annotations are once given a
     and the `\r` MUST NOT appear in any value.
 
 ## Rationale and alternatives
+
+**Start equal to end is one base.** The GFF3 specification also uses start
+equal to end for zero-length features such as insertion sites, "to the right
+of the indicated base". The same text is how every one-base feature is
+written, and nothing in a line distinguishes the two, so reading it as a
+point would empty every SNV and single-base exon. Readers (pysam, gffutils,
+bioframe) read one base. A caller who knows a file's insertion sites can turn
+those rows into empty intervals after reading.
 
 **One row per line, no hierarchy.** A GFF3 parent may come after its
 children, `###` is optional, and a child may have several parents. Every
@@ -518,8 +522,9 @@ rows, not parsing beyond what the Specification states. Fixtures:
   and `attributes.tag` a list of three.
 - **Discontinuous CDS:** three rows sharing one `ID` give three rows with the
   same `id`, none dropped.
-- **Zero-length feature:** GFF3 `start == end == 100` gives the empty interval
-  `[100, 100)`; a `.` in column 9 gives an empty `attributes_other`, not null.
+- **One-base feature:** GFF3 `start == end == 100` gives `[99, 100)`; a start
+  greater than the end is an error; a `.` in column 9 gives an empty
+  `attributes_other`, not null.
 - **Strand and placeholders:** `?` gives `"?"`; `.` gives null in `strand`,
   `source`, `score` and `phase` (column 9's `.` is the empty list, above);
   `.` in `type` is an error; phase
