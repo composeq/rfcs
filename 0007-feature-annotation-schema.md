@@ -140,7 +140,9 @@ These expand as follows:
 
 10. **Promoted attributes.** When a source carries the identity as attributes,
     as GFF3 and GTF do (rule A5), the attributes taken for `id` and `parent_ids`
-    MUST NOT also appear in `attributes_other`.
+    MUST NOT also appear in `attributes_other`. A caller MAY still declare them
+    in `attributes` (rule 14); their values then appear in both `attributes`
+    and the identity columns.
 
 11. **Discontinuous features.** Several rows MAY share one `id` and together
     form a single feature: a multi-exon CDS, a trans-spliced mRNA. Producers

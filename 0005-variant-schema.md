@@ -343,6 +343,8 @@ FILTER and INFO; `,` for ALT and list values; `:` for FORMAT). Percent encoding
 in INFO and FORMAT string values (`%3A` etc.) is undone (0001, Scope). Invalid
 UTF-8 is an error.
 
+- **Contig order.** A producer that emits `chrom` as a dictionary (rule 3) can
+  offer the order of the `##contig` lines.
 - **Missing values.** `.` in ID or ALT is the empty list, and `.` in QUAL is
   null (rule 7). FILTER `PASS` MUST be emitted as the empty list and `.` as
   null; producers MUST NOT emit `["PASS"]` (rule 8). A whole-field `.` in INFO
@@ -393,7 +395,10 @@ sentinel ends the list, so the emitted list is shorter (rule 12). The other
 reserved integer values (−2³¹ + 2 … −2³¹ + 7) MUST be reported as errors (RFC
 0001 rule 11). The GT vector decodes per allele as `(v >> 1) − 1` with phase bit
 `v & 1`; END_OF_VECTOR padding beyond a sample's ploidy is removed.
-Dictionary-encoded strings resolve through the header dictionary. A BCF and the
+Dictionary-encoded strings resolve through the header dictionary. CHROM is
+stored as an index into the header's contig dictionary, so a producer that
+emits `chrom` as a dictionary in that order (rule 3) can use the stored index
+directly. A BCF and the
 VCF text it was converted from MUST produce equal tables up to the physical-type
 equivalences in rule 2.
 

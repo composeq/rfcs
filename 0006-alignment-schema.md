@@ -159,9 +159,7 @@ project to RFC 0002's columns plus the tags).
    3, 4 and 6–8).
 
    - `chrom` is the name of the reference sequence. Producers MAY emit a
-     `Dictionary`, in an order the caller chooses (RFC 0001 rule 7); `@SQ`
-     order, under which dictionary index *i* is BAM refID *i*, is one order a
-     producer can offer.
+     `Dictionary`, in an order the caller chooses (RFC 0001 rule 7).
    - `start` is the 0-based position of the first reference base the alignment
      covers, or null when the record is unplaced (RFC 0001 rule 10).
    - `end` is `start` plus the reference span of the CIGAR, which is the sum of
@@ -353,8 +351,11 @@ parse, is an error (RFC 0001 rule 11).
 
 A2. BAM records map as follows.
 
-- `refID` −1 → `chrom` null; otherwise the `@SQ` name at that index, or the
-  dictionary index itself when `chrom` is a dictionary.
+- `refID` −1 → `chrom` null; otherwise the `@SQ` name at that index. A
+  producer that emits `chrom` as a dictionary (rule 7) can offer `@SQ` order,
+  under which dictionary index *i* is refID *i*, and then use the stored refID
+  as the index directly. For SAM text, `@SQ` order is likewise one order a
+  producer can offer.
 - `pos` −1 → `start` null; otherwise `start = pos`. The same for
   `next_refID`/`next_pos` and the mate columns. A `next_refID` equal to `refID`
   is simply the same name; there is no `=` in BAM.
@@ -571,7 +572,7 @@ this RFC leans on:
 - **duckdb-miint.** `reference`/`position`/`stop_position`, eleven fixed Bowtie2
   tag columns, decoded quality on request, `=` kept. Its docs note that decoding
   `reference` to a name hides BAM refIDs, which a dictionary in `@SQ` order
-  (rule 7) keeps visible.
+  (rule A2) keeps visible.
 - **ADAM / bdg-formats** (inactive). 0-based half-open; descriptive names after
   bdg-formats #126; flags as eleven booleans, with the losses described above;
   tags as one tab-joined SAM string that users asked to have replaced
