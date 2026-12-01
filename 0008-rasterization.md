@@ -282,14 +282,21 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     following examples are *algebraic* [1] aggregates: functions of the six base
     statistics and the cell's width.
 
-    | Name            | Definition                                                                                                                                                                              | Type                |
-    | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-    | `mean`          | `sum / (bases_covered − nan_count)`; null when that is 0 or `nan_count` is null (pyBigWig, pybbi, UCSC `mean`)                                                                          | `Float64`, nullable |
-    | `mean0`         | the mean over every base of the cell, uncovered bases taken as 0: `sum / ((b − a) − nan_count)` (UCSC `mean0`, pybigtools `uncovered=0`, mosdepth `--by`, Bioconductor `binnedAverage`) | `Float64`           |
-    | `std`           | `sqrt(sum_squares / n − (sum / n)²)` with `n = bases_covered − nan_count`; null when `n = 0`                                                                                            | `Float64`, nullable |
-    | `coverage_frac` | `bases_covered / (b − a)` (UCSC `coverage`)                                                                                                                                             | `Float64`           |
+    | Name            | Definition                                                                                                                                                                      | Type                |
+    | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+    | `mean`          | `sum / n`; null when `n` is 0 (pyBigWig, pybbi, UCSC `mean`)                                                                                                                    | `Float64`, nullable |
+    | `mean0`         | the mean over every base of the cell, uncovered bases taken as 0: `sum / ((b − a) − k)` (UCSC `mean0`, pybigtools `uncovered=0`, mosdepth `--by`, Bioconductor `binnedAverage`) | `Float64`           |
+    | `std`           | `sqrt(sum_squares / n − (sum / n)²)`; null when `n` is 0                                                                                                                        | `Float64`, nullable |
+    | `coverage_frac` | `bases_covered / (b − a)` (UCSC `coverage`)                                                                                                                                     | `Float64`           |
 
     Here `b − a` is the cell's width, which is 1 for a zero-width cell (rule 6).
+    `k` is `nan_count`, or 0 when `nan_count` is null, and `n = bases_covered −
+    k` is the number of covered bases with a numeric value. A null `nan_count`
+    means the NaN bases were not counted, as for a bigWig zoom level (RFC 0004
+    rule A3). Taking it as 0 is the convention of the tools cited above for
+    such data, and it hides nothing: a source that left NaN bases out of
+    `bases_covered` gives the mean of the other bases, and one that counted
+    them has a NaN `sum`, so the statistic is NaN.
 
     A name ending in `0` (`mean0`, `min0`, `max0`, `std0`) MAY be used to denote
     a statistic that takes uncovered bases as 0. Note that a statistic with no
