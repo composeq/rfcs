@@ -12,15 +12,15 @@ supersedes:
 
 ## Summary
 
-Define one Arrow schema, **feature 0.1**, for records defining hierarchical
+Define one Arrow schema, **Feature 0.1**, for records defining hierarchical
 genomic features, such as genes and transcripts and their parts, with one row
 per part. The model is based on the GFF (general feature format) and GTF (gene
 transfer format).
 
 The required columns are the locus (`chrom`, `start`, `end`, `strand`), the
 feature `type`, the identifiers `id` and `parent_ids` that link rows into a
-hierarchy, and the `phase` of rows describing coding . A feature that is not
-part of a hierarchy is assigned a null `id` and an empty `parent_ids`.
+hierarchy, and the `phase` of coding features. A feature that is not part of a
+hierarchy is assigned a null `id` and an empty `parent_ids`.
 
 The optional columns are `source`, `score`, a typed projection of declared
 attribute keys (`attributes`), and a catch-all column for the undeclared
@@ -32,14 +32,22 @@ The contract is the Arrow stream.
 
 ## Motivation
 
-GFF3 and GTF are the formats in which gene models are distributed, and the flat
-row is the only layout every streaming reader can produce. Yet readers disagree
-on what a row contains. Column 9 becomes a struct of discovered keys, a map, a
-list of pairs or a raw string, and the struct and per-key layouts make the
-schema depend on the file. Repeated values (GTF's `tag`, GFF3's `Parent=a,b`)
-are reduced to one, and percent-decoding is partial, so a literal comma and a
-separator cannot be told apart. A user who joins a GENCODE table from one reader
-with a RefSeq table from another cannot rely on the rows meaning the same thing.
+Genome annotation describes features: genes, the transcripts made from them,
+and the exons, coding sequences and UTRs those transcripts are built from. Each
+feature has a location, a type and a set of attributes, and features are linked
+by part-of relations into a hierarchy. A feature can also span several
+locations, as a coding sequence split across exons does. This model underlies
+gene tracks in browsers, transcript quantification, and the selection of
+promoters, exons or coding regions for analysis.
+
+Today the model reaches tools almost only through GFF3 and GTF, and each reader
+rebuilds it from text in its own way. The hierarchy, the multi-valuedf
+attributes and the handling of the formats' many quirks all come out
+differently, so the same annotation gives different tables in different tools.
+
+This RFC defines the model itself as an Arrow record, without reference to
+either format. GFF3 and GTF are then mapped onto it, and their quirks stay in
+the mapping.
 
 ## Specification
 
@@ -87,13 +95,14 @@ These expand as follows:
 1. **Names and order.** Producers MUST emit columns under these names. If a
    producer emits all the columns, it SHOULD use the order shown. Projections
    and extra columns follow RFC 0001 rule 15; an extra column MUST NOT reuse
-   these names.
+   these names. Row order carries no meaning, and producers need not emit rows
+   in source file order.
 
 2. **Required and optional columns.** A producer MUST emit `chrom`, `start`,
    `end`, `strand`, `type`, `id`, `parent_ids` and `phase` for every input,
    unless the caller requests a projection (RFC 0001 rule 15). This holds even
    when a column has no values: `id` is all null and `parent_ids` all empty in a
-   file with no hierarchy, and `phase` is all null in a file with no coding
+   source with no hierarchy, and `phase` is all null in a source with no coding
    rows. `source`, `score` and `attributes_other` (rule 15) are optional, and a
    producer MAY offer them. `attributes` is emitted when the caller declares
    keys (rule 14).
@@ -187,7 +196,7 @@ These expand as follows:
 ### Metadata
 
 18. Metadata follows RFC 0001 rule 16. A producer SHOULD set `composeq:schema`
-    to `annotation/0.1`; `start` carries `composeq:base` on 1-based output (rule
+    to `feature/0.1`; `start` carries `composeq:base` on 1-based output (rule
     3). This RFC defines no other metadata key.
 
 ### Mapping from GFF3 and GTF
@@ -203,8 +212,8 @@ A1. **Columns.** The columns come from these parts of a feature line:
 | `end`              | column 5            | column 5            |
 | `strand`           | column 7            | column 7            |
 | `type`             | column 3            | column 3, feature   |
-| `id`               | `ID` attribute      | derived (rule A11)  |
-| `parent_ids`       | `Parent` attribute  | derived (rule A11)  |
+| `id`               | `ID` attribute      | derived (rule A10)  |
+| `parent_ids`       | `Parent` attribute  | derived (rule A10)  |
 | `phase`            | column 8            | column 8, frame     |
 | `source`           | column 2            | column 2            |
 | `score`            | column 6            | column 6            |
@@ -230,9 +239,9 @@ GTF it is a feature name (`exon`, `CDS`, `5UTR`, …).
 
 A5. **Identity.** For GFF3, `id` is the decoded `ID` value, and `parent_ids` is
 the list of decoded `Parent` values in source order. An `ID` with more than one
-value MUST be reported as an error. For GTF, both are derived (rule A11). The
+value MUST be reported as an error. For GTF, both are derived (rule A10). The
 attributes left out of `attributes_other` (rule 10) are `ID` and `Parent` for
-GFF3, and for GTF the `gene_id` and `transcript_id` pairs that rule A11 takes
+GFF3, and for GTF the `gene_id` and `transcript_id` pairs that rule A10 takes
 for the row's type. An exon's `gene_id` therefore stays in `attributes_other`,
 while a transcript's does not.
 
@@ -242,21 +251,16 @@ A6. **Multiple values.** A GFF3 attribute with *n* comma-separated values gives
 source order: three `tag` attributes give three pairs. Either form is more than
 one value for a key declared as a string (rule 14).
 
-A7. **Contigs.** A file's `##sequence-region` directives give one order a
-producer can offer for a `chrom` dictionary, and their extents give contig
-lengths (RFC 0001 rule 17) when the file has them. A name not in the
-dictionary's seed is appended, not an error.
-
 #### GFF3
 
-A8. **Column 9 parsing.** Attributes are separated by `;`, and each is
+A7. **Column 9 parsing.** Attributes are separated by `;`, and each is
 `key=value`. Within column 9, `;`, `=`, `&` and `,` are reserved and are
 percent-encoded when they appear as text. A value is split on every unescaped
-`,` into one value per part, and the parts are then percent-decoded (rule A9).
+`,` into one value per part, and the parts are then percent-decoded (rule A8).
 This applies to every key. Quotes are kept as part of the value. GFF3 does not
 allow comments at the end of a line.
 
-A9. **Percent-decoding.** GFF3 percent-encodes tabs, newlines, `%` and control
+A8. **Percent-decoding.** GFF3 percent-encodes tabs, newlines, `%` and control
 characters anywhere, and `; = & ,` inside column 9. Undoing this needs only the
 field itself, so producers MUST decode every `%XX` escape in columns 1, 2, 3 and
 in every attribute key and value, including `%25`. Decoding happens after
@@ -265,7 +269,7 @@ decodes to a single value containing a comma.
 
 #### GTF
 
-A10. **Column 9 parsing.** Attributes are separated by `;`. Each attribute is a
+A9. **Column 9 parsing.** Attributes are separated by `;`. Each attribute is a
 key, one or more spaces, and a value. A trailing `;` and a trailing space SHOULD
 be ignored. A value is either quoted with `"`, in which case the quotes are
 removed and the text inside is kept, or unquoted, in which case it is kept as
@@ -273,7 +277,7 @@ written. GTF defines no escaping inside quotes, no percent-decoding and no comma
 splitting. An unquoted `#` starts a comment that runs to the end of the line. In
 GTF, a comment can start anywhere, not just the beginning of a line.
 
-A11. **`id` and `parent_ids` for GTF.** GTF has no `ID` or `Parent`. GTF encodes
+A10. **`id` and `parent_ids` for GTF.** GTF has no `ID` or `Parent`. GTF encodes
 its hierarchy using one of two attributes per row, depending on the `type`
 field. Producers MUST derive `id` and `parent_ids` as follows:
 
@@ -289,10 +293,9 @@ GFF3-style hierarchy.
 
 #### Lines that are not features (both formats)
 
-A12. **Directives.**
+A11. **Directives.**
 
-- Every `##` directive (including `##gff-version` and `##sequence-region`), and
-  Ensembl's `#!` header lines, are facts about the source, not the stream (RFC
+- Every `##` directive, and Ensembl's `#!` header lines, are facts about the source, not the stream (RFC
   0001 rule 16). They MUST NOT be put in Arrow metadata; a producer SHOULD
   expose them through a side channel, as the lines in file order. `###` is a
   synchronization mark and is dropped. Directives that appear after the first
@@ -301,10 +304,10 @@ A12. **Directives.**
   MUST stop reading there and MUST NOT emit rows or errors for the lines that
   follow.
 
-A13. **Comments and blank lines.** Lines beginning with a single `#` and blank
+A12. **Comments and blank lines.** Lines beginning with a single `#` and blank
 lines are dropped.
 
-A14. All string values are UTF-8. Invalid UTF-8 MUST be reported as an error,
+A13. All string values are UTF-8. Invalid UTF-8 MUST be reported as an error,
 not replaced (as RFC 0002 rule 5). Lines ending in CRLF MUST be accepted, and
 the `\r` MUST NOT appear in any value.
 
@@ -429,9 +432,7 @@ as parse failures (oxbow, datafusion-bio-formats) or raise (Exon). Because rule
 14 forbids silent skipping, a producer that does not stop would have to raise on
 every GFF3 with embedded sequence.
 
-**Directives out of band.** `##sequence-region` is the GFF3 equivalent of SAM
-`@SQ` and VCF `##contig`, and goes where those go. The directives are few,
-free-form and needed by no consumer to read a value, so RFC 0001 rule 16 keeps
+**Directives out of band.** The directives are few, free-form and needed by no consumer to read a value, so RFC 0001 rule 16 keeps
 them out of the stream; a dedicated `composeq:` key would pass RFC 0001 rule
 16's absence test, but would be one more key for no reader. rtracklayer's
 `readGFFPragmas` and gffutils' `directives` table are the precedents for
@@ -522,11 +523,8 @@ datafusion-bio-formats).
 
 ## Unresolved questions
 
-1. **`##sequence-region`.** What length a line whose start is not 1 declares,
-   and whether a line after the first batch is ignored or an error, is the side
-   channel's to say.
-2. **Row order.** Should producers guarantee file order (RFC 0002 unresolved
-   question 1)?
+None at present. Row order carries no meaning, and producers need not keep file
+order (rule 1).
 
 ## Conformance
 
@@ -553,13 +551,13 @@ rows, not parsing beyond what the Specification states. Fixtures:
   in `type` is an error; phase `3` is an error.
 - **`##FASTA`:** only the rows before it are emitted; a bare `>` line has the
   same effect.
-- **Directives:** `##sequence-region`, `##gff-version 3`, `##species` and
+- **Directives:** `##gff-version 3`, `##species` and
   `#!genome-build` produce no rows and no metadata key; `###` and `#` comments
   produce nothing. What the side channel carries is not tested here.
 - **GTF quoting and derivation:** `level 2;` gives the string `"2"`;
   `gene_name "A B";` gives `A B`; a trailing `;` is ignored; a `# note` after
   the last attribute is dropped; `gene`, `transcript` and `exon` rows give the
-  `id`/`parent_ids` of rule A11.
+  `id`/`parent_ids` of rule A10.
 - **Typed projection:** a declared key absent from a row gives null; a string
   key present once gives its value, and a list key a one-element list;
   `Alias=a,b` with `Alias` declared as a string is an error; an undeclared key
