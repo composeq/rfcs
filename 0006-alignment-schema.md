@@ -114,10 +114,8 @@ schema (and MAY project to RFC 0002's columns plus the tags).
 ### Query
 
 4. **`name`** is QNAME. It is the same field as RFC 0002's `name`, except that
-   it is nullable: SAM allows `*`, which FASTQ does not. (TBD: a CRAM file
-   whose names were dropped; the CRAM specification says the decoder should
-   generate names. Whether producers emit the generated name or null is the
-   producer's choice, stated out of band; see rule A3.)
+   it is nullable: SAM allows `*`, which FASTQ does not. For a CRAM file
+   whose names were not stored, see rule A3.
 
 5. **`sequence`** is SEQ, with RFC 0002 rule 3's definition: every character
    kept as parsed, including case, `=` and `.`. The sequence is in the
@@ -181,10 +179,10 @@ schema (and MAY project to RFC 0002's columns plus the tags).
       emit it as a `Dictionary` over `Utf8` whose values are those nine
       characters in that order, so that the dictionary index is the BAM
       operation code (0–8). Consumers MUST accept `Utf8` and a `Dictionary`
-      over it with any integer index type. (TBD: whether a bare `UInt8` code
-      column is also an equivalent physical type; see unresolved question 1.)
+      over it with any integer index type. A bare integer code column is not
+      an equivalent physical type.
     - `len` has the logical type integer. Producers SHOULD emit `UInt32`, which
-      holds BAM's 28-bit length. Elements of the list MUST NOT be null.
+      holds BAM's 28-bit length. Consumers MUST also accept `Int64`. Elements of the list MUST NOT be null.
     - `*` is null. An empty list does not occur from these sources.
     - **Long CIGARs.** When a BAM record carries the real CIGAR in a
       `CG:B,I` tag and a placeholder of the form `kSmN` in the CIGAR field
@@ -241,15 +239,13 @@ on the source.
     - The declared set and its types MUST be fixed before the first batch (RFC
       0001 rule 13). How a producer arrives at it is its own concern: a
       caller's `(tag, SAM type)` pairs such as `("NM", "i")` or `("ML",
-      "B:C")`, the standard tags of the SAMtags specification with the types
-      it gives them, a scan of the input. A producer MAY declare nothing, in
+      "B:C")`, or a scan of the input. A producer MAY declare nothing, in
       which case `tags` is an empty struct (or omitted by projection).
     - A declared tag never appears in `tags_other`; a tag neither declared nor
       gathered there is not in the stream.
     - A tag whose value does not match its declared type MUST be reported as
       an error (RFC 0001 rules 11 and 13). It MUST NOT become null, and MUST
-      NOT be moved to `tags_other`. (TBD: whether an integer value under an `f`
-      declaration is a match; unresolved question 2.)
+      NOT be moved to `tags_other`. Rule 16 says which values match.
     - The declaration is a fact about how the stream was produced, not
       something a consumer needs to read it, so it is out of band (RFC 0001
       rule 16): a producer SHOULD expose the declaration it used, as `(tag,
@@ -273,7 +269,11 @@ on the source.
 
     - A declaration of any integer type (`c` through `I`) means "integer";
       a value stored at any width matches it. Likewise any integer `B` subtype
-      matches a `B` integer declaration. `B:f` matches only `B:f`.
+      matches a `B` integer declaration. `B:f` matches only `B:f`, so a `B:f`
+      value under an integer `B` declaration is an error.
+    - An integer value under an `f` declaration matches when `Float32`
+      represents it exactly, and is converted. Otherwise it is an error. Some
+      writers emit `i:0` for a float tag.
     - String and list columns follow RFC 0002 rule 6 for equivalent physical
       types.
     - This table is the whole of what the schema says about a tag: its Arrow
@@ -401,7 +401,7 @@ converter never set `secondaryAlignment`. GA4GH replaced 0x1/0x40/0x80 with
 `number_reads`/`read_number`, which cannot round-trip either. The integer is
 lossless; booleans are a view, and belong to the derived-representations RFC.
 
-**CIGAR decoded (the key open decision).** This is the case where RFC 0001,
+**CIGAR decoded.** This is the case where RFC 0001,
 Scope reopens a choice the prior art made by habit. The string is a text
 serialization of a list of (operation, length) pairs, the same kind of thing as
 Phred+33. BAM stores the pairs as packed integers; the text exists only for SAM.
@@ -420,8 +420,7 @@ the schema holds the decoded form.
 - **Neither is lossy**, and either converts to the other without context. The
   question is which is canonical and which is a projection.
 
-This draft takes the list, with the string as an optional extra column, and
-flags the decision for Review (unresolved question 1). `op` as a dictionary
+This RFC takes the list, with the string as an optional extra column. `op` as a dictionary
 whose index equals the BAM code lets a BAM producer emit the op buffer without
 a lookup and a consumer read it as either a code or a character. Packed
 `uint32` (datafusion-bio-formats' `Binary` option, duckhts' `UINTEGER[]`) is
@@ -478,10 +477,10 @@ rule 8 forbids the disagreement. An earlier draft left it out to keep every
 value in one place.
 
 **Tags typed, not interpreted.** An earlier draft decoded `MM`/`ML` by
-their registry meaning and asked whether `OQ` and the other per-base Phred
-strings should be decoded like QUAL. The SAM tag namespace is what aligners
-and callers emit, standardized only by a registry that grows (`MN` in 2024),
-and a schema that interprets individual tags takes on that registry's upkeep.
+their meaning and asked whether `OQ` and the other per-base Phred strings
+should be decoded like QUAL. The SAM tag namespace is whatever aligners and
+callers emit, and it keeps growing. A schema that interprets individual tags
+takes on the upkeep of that vocabulary.
 Rule 16 stops at the SAM type: a tag's Arrow type follows from `i`, `Z`,
 `B:C` and so on, and what the value means is for the producer or a later RFC.
 The same line applies to CRAM (rule A3): what a decoder generates or
@@ -509,13 +508,12 @@ this RFC leans on:
   that this RFC adopts; `UInt32` positions and flags (the flags marked
   `FIXME` in its own code); MAPQ 255 kept; `*` to `""` or `"*"`; one top-level
   column per requested tag, with types resolved from a sample of 100 records,
-  caller hints, or a built-in SAMtags registry, and `Utf8` with a warning as a
-  fallback; `c C s S i` to `Int32`, `I` to `UInt32`, with an error on
-  overflow; `MM` as `Utf8` and `ML` as `List<UInt8>` in the registry; `@SQ`,
+  caller hints, or a built-in table of standard tags, and `Utf8` with a
+  warning as a fallback; `c C s S i` to `Int32`, `I` to `UInt32`, with an
+  error on overflow; `MM` as `Utf8` and `ML` as `List<UInt8>`; `@SQ`,
   `@RG`, `@PG` and `@HD` fields as JSON in `bio.bam.*` schema metadata; write
   support that rebuilds the header from that metadata. CRAM always adds
-  computed `MD` and `NM`. This RFC takes its names, its registry as a
-  declaration source, and the shape of its header metadata for the side
+  computed `MD` and `NM`. This RFC takes its names and the shape of its header metadata for the side
   channel of rule 19, and differs on placeholders,
   integer widths, nesting, and the computed CRAM tags.
 - **Exon / biobear** (inactive since 2025). Descriptive names, `flag` as
@@ -580,17 +578,9 @@ this RFC leans on:
 
 ## Unresolved questions
 
-1. **CIGAR as list versus string** (the key decision; see Rationale). If the
-   list stands: is `op` a dictionary over characters, a bare `UInt8` code, or
-   both as equivalent physical types? Is `len` `UInt32` or `Int64` like other
-   integers?
-2. **Numeric tolerance.** Is an integer value under an `f` declaration a match
-   (oxbow accepts 8- and 16-bit integers there, because some writers emit
-   `i:0` for a float tag)? Is a `B:f` value under an integer `B` declaration
-   an error?
-3. **Registry versioning.** The SAMtags registry changes (`MN` was added in
-   2024). When a producer declares from the registry, how is the registry
-   version recorded in the out-of-band declaration (rule 15)?
+None at present. CIGAR is a list (rule 10, Rationale). An integer under an
+`f` declaration is converted when exact, and a `B:f` value under an integer
+`B` declaration is an error (rule 16).
 
 ## Conformance
 
@@ -627,7 +617,8 @@ the RFC 0001 checks for position columns, they cover:
   the read fails; the same file with no declaration: both tags in `tags_other`;
 - lowercase and `X`/`Y`/`Z` vendor tags (`zm:i`, `rq:f`, `XS:i`) undeclared in
   `tags_other` and declared by the caller in `tags`;
-- `MM`/`ML` from the registry declaration, kept as `Utf8` and `List<Int64>`;
+- `MM`/`ML` declared by the caller as `Z` and `B:C`, kept as `Utf8` and
+  `List<Int64>`;
 - secondary (0x100) and supplementary (0x800) records in the same table as the
   primary, in file order, with the supplementary hard-clipped (`H` ops at
   both ends, `sequence` shorter than the query);
@@ -668,5 +659,5 @@ the RFC 0001 checks for position columns, they cover:
   same digest without the reference at hand; which digest, and where it goes,
   is open.
 - **Other alignment formats.** PAF and GAF (graph alignments) share most of
-  this schema's fields but have no tags registry and no quality. Whether they
+  this schema's fields but have no SAM tags and no quality. Whether they
   map onto this schema or get their own is for a later RFC.
