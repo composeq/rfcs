@@ -43,7 +43,8 @@ VCF 4.4+ genotype, including mixed phase. The header is exposed out of band.
 ## Motivation
 
 In a variant call, a caller reports which alleles are present at a position on
-the reference, and which of them is carried by each of a collection of samples.
+the reference, and which of them is carried by each member of a collection of 
+samples.
 
 Each variant call record identifies a locus, the reference allele and the
 alternative alleles. For each sample, it lists the alleles observed in that
@@ -66,7 +67,8 @@ confined to the mapping rules.
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
-RFC 2119 / RFC 8174.
+RFC 2119 / RFC 8174. This RFC follows CompoSeq RFC 0001; rule numbers cited as
+"RFC 0001 rule N" refer to it.
 
 ### Scope
 
@@ -87,7 +89,7 @@ A variant call record has three parts, and attributes of each:
 
 | Part             | Columns                                                                                                                                                     | What it is                                                                                     |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| **Locus**        | `chrom`, `start`, `end`                                                                                                                                     | where, on the reference (0001 rules 1, 3–4)                                                    |
+| **Locus**        | `chrom`, `start`, `end`                                                                                                                                     | where, on the reference (RFC 0001 rules 1, 3–4)                                                |
 | **Alleles**      | `ref`, `alt`                                                                                                                                                | what may be there: the reference allele and the alternatives, which allele index *i* refers to |
 | **Observations** | `genotypes` or `samples`                                                                                                                                    | which alleles each sample was observed to carry, with phase                                    |
 | **Attributes**   | record: `id`, `qual`, `filter`, `info`; allele: list children of `info` parallel to `alt`; observation: the children of `genotypes`/`samples` other than GT | properties of a record, of one allele, or of one sample's observation                          |
@@ -120,8 +122,8 @@ A variant call record has three parts, and attributes of each:
    keys and values, or an equivalent `List<Struct<key, value>>`. Consumers MUST
    accept each equivalent physical type.
 
-3. **`chrom`.** The CHROM value. A producer MAY emit it as a `Dictionary`, in an
-   order the caller chooses (RFC 0001 rule 7). A CHROM not in the dictionary's
+3. **`chrom`.** The contig name. A producer MAY emit it as a `Dictionary`, in an
+   order the caller chooses (RFC 0001 rule 7). A name not in the dictionary's
    seed is appended, not an error.
 
 4. **Alleles.** `ref` is the reference allele at the locus, as written;
@@ -175,7 +177,7 @@ is an attribute of the record. The type does not separate them structurally; the
 `Number` declaration says which a field is, and a consumer splitting a record
 per allele has to re-slice the allele attributes.
 
-09. **Container.** Typed INFO fields are children of one `info` struct, one
+9. **Container.** Typed INFO fields are children of one `info` struct, one
     child per declared key (RFC 0001 rule 13). The declared set defaults to the
     keys the `##INFO` lines declare, in header order; a producer MAY restrict it
     to a subset the caller names. The struct itself is non-nullable; a record
@@ -311,7 +313,8 @@ per allele has to re-slice the allele attributes.
 
 ### Header
 
-The stream carries only `composeq:schema` (rule 25). Everything else in the
+The stream carries only `composeq:schema` and, on 1-based output,
+`composeq:base` (rule 25). Everything else in the
 header is a fact about the source and is exposed out of band (RFC 0001 rule 16).
 This RFC defines no `composeq:` key of its own.
 
@@ -334,14 +337,16 @@ This RFC defines no `composeq:` key of its own.
     How the side channel is exposed (a method, a second stream, a file) is
     outside this RFC. A consumer MUST NOT need it to read any column.
 
-25. **Schema identity.** `composeq:schema` = `variant/0.1` (RFC 0001 rule 16).
+25. **Schema identity and labels.** Producers SHOULD set `composeq:schema` to
+    `variant/0.1` (RFC 0001 rule 16). On 1-based output, `start` carries
+    `composeq:base`, as RFC 0001 rule 4 requires.
 
 ### Mapping from VCF text and BCF
 
 A1. **VCF text.** Fields are split as the VCF specification defines (`;` for ID,
 FILTER and INFO; `,` for ALT and list values; `:` for FORMAT). Percent encoding
-in INFO and FORMAT string values (`%3A` etc.) is undone (0001, Scope). Invalid
-UTF-8 is an error.
+in INFO and FORMAT string values (`%3A` etc.) is undone (RFC 0001, Scope).
+Invalid UTF-8 is an error.
 
 - **Contig order.** A producer that emits `chrom` as a dictionary (rule 3) can
   offer the order of the `##contig` lines.
@@ -351,9 +356,7 @@ UTF-8 is an error.
   or FORMAT is a missing value, and a `.` element a missing element (rule 12):
   `.,.,.` is null and `1,.` is `[1, null]`. A FORMAT field left out at the end
   of a sample's fields is missing for that sample.
-
 - **Flags.** A Flag written with a value (`KEY=1`) is an error.
-
 - **Extent.** `start` is POS − 1, and `end` is the largest of:
 
   - `start + len(REF)`;
@@ -380,7 +383,6 @@ UTF-8 is an error.
   reader has to test the extent after seeking, and a region query through the
   index can miss a SVLEN-only deletion whose padding base lies outside the
   region; a producer can only report that.
-
 - **GT.** Allele indices are separated by `|` (phased) or `/` (unphased), and
   `phased[i]` is the separator before allele *i*. For *i* = 0 it is the leading
   separator when the genotype has one (VCF 4.4+); otherwise it is inferred as
@@ -398,19 +400,19 @@ reserved integer values (−2³¹ + 2 … −2³¹ + 7) MUST be reported as erro
 Dictionary-encoded strings resolve through the header dictionary. CHROM is
 stored as an index into the header's contig dictionary, so a producer that
 emits `chrom` as a dictionary in that order (rule 3) can use the stored index
-directly. A BCF and the
-VCF text it was converted from MUST produce equal tables up to the physical-type
-equivalences in rule 2.
+directly. A BCF and the VCF text it was converted from MUST produce equal tables
+up to the physical-type equivalences in rule 2.
 
 A3. **gVCF.** Reference blocks (`ALT` of `<*>` or `<NON_REF>` with INFO `END` or
 FORMAT `LEN`) are records like any other and pass through with their `end`
-computed by rule 5. Producers MUST NOT merge, expand or drop them (0001, Scope).
+computed by rules 5 and A1. Producers MUST NOT merge, expand or drop them (RFC
+0001, Scope).
 
 ## Rationale and alternatives
 
 **`end` computed in the schema.** Every surveyed project except oxbow
 precomputes an end, and region overlap on variants needs it. The VCF 4.5
-definition depends on INFO, ALT and FORMAT together, which stretches 0001,
+definition depends on INFO, ALT and FORMAT together, which stretches RFC 0001,
 Scope's "needs only that field" boundary. It is included anyway because `end` is
 a locus column under RFC 0001 rule 1, and a locus column that is sometimes
 absent is worse than one whose definition is intricate. The exact computation in
@@ -563,9 +565,9 @@ records rather than validates.
 scikit-allel) saves memory but caps alleles at 127, which large multi-allelic
 indels at population scale exceed; it can be a derived narrow form.
 
-**Doing nothing.** Each member project keeps its layout, and the Migration
-section lists the disagreements that stay. A query that counts heterozygous
-calls would be written three ways.
+**Doing nothing.** Each member project keeps its layout, and the disagreements
+listed in the Motivation stay. A query that counts heterozygous calls would be
+written three ways.
 
 ## Prior art
 
@@ -625,7 +627,7 @@ what this RFC takes from each:
 
 ## What would make this a mistake
 
-- **`end` is wrong often enough to be distrusted.** If rule 5 disagrees with
+- **`end` is wrong often enough to be distrusted.** If rule A1 disagrees with
   bcftools' `%END` or with tabix overlap on real SV and gVCF data, users will
   recompute it and the column becomes noise. The fix would be to define `end` as
   `start + len(REF)` only and leave the rest to a derived column.

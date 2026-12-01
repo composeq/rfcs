@@ -50,7 +50,7 @@ was never placed is represented by the same kind of record, with no placement.
 SAM and its binary forms, BAM and CRAM, define this model, and nearly all
 alignments are distributed in them. The schema therefore uses their vocabulary.
 However, readers of these files do not agree on how to represent the model as a
-table. For exampel, SAM's placeholders become null in one reader and values or
+table. For example, SAM's placeholders become null in one reader and values or
 empty strings in another, so a filter such as `mapping_quality >= 30` gives
 different answers. Some readers nest the tags and others put them at the top
 level, some widen their integer types, and some drop tags that were not
@@ -63,8 +63,8 @@ encodings are confined to the mapping rules.
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
-RFC 2119 / RFC 8174. This RFC follows RFC 0001; rules cited as "RFC 0001 rule
-*n*" are not restated here.
+RFC 2119 / RFC 8174. This RFC follows CompoSeq RFC 0001; rule numbers cited as
+"RFC 0001 rule N" refer to it.
 
 ### Scope
 
@@ -303,7 +303,9 @@ source.
 
 Everything a consumer needs to read an alignment row is in the data (RFC 0001
 rule 16). The stream carries two of RFC 0001's hint keys and defines no new
-ones; the SAM header is out of band.
+ones: `composeq:schema` (rule 17), and on 1-based output `composeq:base` on the
+start columns `start` and `mate_start` (rule 7, as RFC 0001 rule 4 requires).
+The SAM header is out of band.
 
 17. **Schema identity.** Producers SHOULD set `composeq:schema` to
     `alignment/0.1` (RFC 0001 rule 16).
@@ -451,7 +453,7 @@ lossless; booleans are a view, and belong to the derived-representations RFC.
 prior art made by habit. The string is a text serialization of a list of
 (operation, length) pairs, the same kind of thing as Phred+33. BAM stores the
 pairs as packed integers; the text exists only for SAM. Decoding needs nothing
-but the field and involves no choices, so rule 14 says the schema holds the
+but the field and involves no choices, so rule 10 says the schema holds the
 decoded form.
 
 - **For the string:** every Arrow and SQL reader emits it; every tool and user
@@ -472,7 +474,8 @@ buffer without a lookup and a consumer read it as either a code or a character.
 Packed `uint32` (datafusion-bio-formats' `Binary` option, duckhts' `UINTEGER[]`)
 is the BAM encoding, not a natural value, and stays an extra column at most.
 
-**Tags: struct plus map.** RFC 0001 rule 13 fix the pattern. What this RFC adds:
+**Tags: struct plus map.** RFC 0001 rule 13 fixes the pattern. What this RFC
+adds:
 
 - **The map value keeps the type character.** duckhts' map stores only the value
   text, so `H:1AE3` and `Z:1AE3` are the same, and so are a `B:c` array and a
@@ -580,7 +583,7 @@ this RFC leans on:
 - **GA4GH schemas** (retired 2018) and **Google Genomics API v1.** `CigarUnit`
   with an operation enum and length; `Attributes` as a map of typed unions.
   Google's import documented what it lost: tag types, `@CO`, `@SQ` order, and
-  the placement of unmapped reads. Rules 16, 19, 7 and 3 avoid each of these.
+  the placement of unmapped reads. Rules 16, 19, A2 and 3 avoid each of these.
 - **pysam.** 0-based `reference_start`, exclusive `reference_end`, `cigartuples`
   with BAM codes, `query_qualities` as uint8 or None, `modified_bases` for
   MM/ML. The closest library-level match for this schema's values.

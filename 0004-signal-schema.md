@@ -54,7 +54,8 @@ library under different names, with nothing saying how two summaries combine.
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
-RFC 2119 / RFC 8174. This RFC follows CompoSeq RFC 0001.
+RFC 2119 / RFC 8174. This RFC follows CompoSeq RFC 0001; rule numbers cited as
+"RFC 0001 rule N" refer to it.
 
 ### Scope
 

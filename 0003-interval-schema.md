@@ -42,8 +42,8 @@ another's.
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
-RFC 2119 / RFC 8174. This RFC follows RFC 0001; rules cited by number as "RFC
-0001 rule *n*" are not restated here.
+RFC 2119 / RFC 8174. This RFC follows CompoSeq RFC 0001; rule numbers cited as
+"RFC 0001 rule N" refer to it.
 
 ### Terms
 

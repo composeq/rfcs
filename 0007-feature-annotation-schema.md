@@ -41,7 +41,7 @@ gene tracks in browsers, transcript quantification, and the selection of
 promoters, exons or coding regions for analysis.
 
 Today the model reaches tools almost only through GFF3 and GTF, and each reader
-rebuilds it from text in its own way. The hierarchy, the multi-valuedf
+rebuilds it from text in its own way. The hierarchy, the multi-valued
 attributes and the handling of the formats' many quirks all come out
 differently, so the same annotation gives different tables in different tools.
 
@@ -52,8 +52,8 @@ the mapping.
 ## Specification
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be read as in
-RFC 2119 / RFC 8174. This RFC follows RFC 0001; rule numbers cited as "RFC 0001
-rule N" refer to it.
+RFC 2119 / RFC 8174. This RFC follows CompoSeq RFC 0001; rule numbers cited as
+"RFC 0001 rule N" refer to it.
 
 ### Scope
 
@@ -113,7 +113,7 @@ These expand as follows:
    A producer MAY emit 1-based closed output on request, labeled as RFC 0001
    rule 4 says.
 
-4. **`chrom`**. A producer MAY emit it as a dictionary, in an order the caller
+4. **`chrom`.** A producer MAY emit it as a dictionary, in an order the caller
    chooses (RFC 0001 rule 7).
 
 5. **`strand`** follows RFC 0001 rule 8: `+` and `-` as written, `?` kept as the
@@ -131,12 +131,12 @@ These expand as follows:
 
 ### Identity and hierarchy
 
-08. **`id`** is the feature's identifier, or null when the source gives none. A
-    row has at most one identifier; a source that gives a row more than one MUST
-    be reported as an error.
+8. **`id`** is the feature's identifier, or null when the source gives none. A
+   row has at most one identifier; a source that gives a row more than one MUST
+   be reported as an error.
 
-09. **`parent_ids`** lists the identifiers of the features the row belongs to,
-    in source order. It is empty when the row has no parent.
+9. **`parent_ids`** lists the identifiers of the features the row belongs to, in
+   source order. It is empty when the row has no parent.
 
 10. **Promoted attributes.** When a source carries the identity as attributes,
     as GFF3 and GTF do (rule A5), the attributes taken for `id` and `parent_ids`
@@ -144,7 +144,7 @@ These expand as follows:
     in `attributes` (rule 14); their values then appear in both `attributes`
     and the identity columns.
 
-11. **Discontinuous features.** Several rows MAY share one `id` and together
+11. **Discontinuous features.** Several rows can share one `id` and together
     form a single feature: a multi-exon CDS, a trans-spliced mRNA. Producers
     MUST NOT merge, deduplicate, rename or reject such rows. No ordering column
     is defined for the parts of a discontinuous feature.
@@ -297,11 +297,11 @@ GFF3-style hierarchy.
 
 A11. **Directives.**
 
-- Every `##` directive, and Ensembl's `#!` header lines, are facts about the source, not the stream (RFC
-  0001 rule 16). They MUST NOT be put in Arrow metadata; a producer SHOULD
-  expose them through a side channel, as the lines in file order. `###` is a
-  synchronization mark and is dropped. Directives that appear after the first
-  batch has been emitted MAY be ignored.
+- Every `##` directive, and Ensembl's `#!` header lines, are facts about the
+  source, not the stream (RFC 0001 rule 16). They MUST NOT be put in Arrow
+  metadata; a producer SHOULD expose them through a side channel, as the lines
+  in file order. `###` is a synchronization mark and is dropped. Directives that
+  appear after the first batch has been emitted MAY be ignored.
 - `##FASTA`, or any line beginning with `>`, ends the feature section. Producers
   MUST stop reading there and MUST NOT emit rows or errors for the lines that
   follow.
@@ -317,8 +317,8 @@ the `\r` MUST NOT appear in any value.
 
 Neither specification says how to read many things that real files contain. This
 RFC maps the concepts of a well-formed file to Arrow and does not rule on every
-malformed or ambiguous encoding. We list some example undefined or ambiguous
-situations and provide recommendations but no ruling:
+malformed or ambiguous encoding. Some undefined or ambiguous cases, with
+recommendations rather than rules:
 
 - A GFF3 key appears more than once in a row (`Parent=a;Parent=b`). Recommend:
   read as one key whose values are those of every occurrence, in source order.
@@ -413,7 +413,7 @@ attributes) rather than making a choice.
 row without `Parent` has no parents, and a row whose column 9 is `.` has no
 attributes: in both cases the set is empty, which is a value, not an unknown.
 This is the rule RFC 0005 applies to `alt` and `id`, and ADAM's `[]`. An earlier
-draft used null, reading RFC 0001 rule 10 as applying to every `.`; rule 14 maps
+draft used null, reading RFC 0001 rule 10 as applying to every `.`; rule 17 maps
 a placeholder to null because null means *absent*, and an empty set is not
 absent. Null is kept for the scalar fields `source`, `score`, `phase` and
 `strand`, where `.` does mean no value.
@@ -431,14 +431,14 @@ is a one-line operation downstream.
 
 **Stopping at `##FASTA`.** Readers that do not stop either skip sequence lines
 as parse failures (oxbow, datafusion-bio-formats) or raise (Exon). Because rule
-14 forbids silent skipping, a producer that does not stop would have to raise on
+17 forbids silent skipping, a producer that does not stop would have to raise on
 every GFF3 with embedded sequence.
 
-**Directives out of band.** The directives are few, free-form and needed by no consumer to read a value, so RFC 0001 rule 16 keeps
-them out of the stream; a dedicated `composeq:` key would pass RFC 0001 rule
-16's absence test, but would be one more key for no reader. rtracklayer's
-`readGFFPragmas` and gffutils' `directives` table are the precedents for
-exposing them through a side channel.
+**Directives out of band.** The directives are few, free-form and needed by no
+consumer to read a value, so RFC 0001 rule 16 keeps them out of the stream; a
+dedicated `composeq:` key would pass RFC 0001 rule 16's absence test, but would
+be one more key for no reader. rtracklayer's `readGFFPragmas` and gffutils'
+`directives` table are the precedents for exposing them through a side channel.
 
 **Doing nothing.** Each reader keeps its own attribute layout, and GENCODE's
 `tag` values keep disappearing.
