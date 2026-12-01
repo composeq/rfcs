@@ -12,44 +12,56 @@ supersedes:
 
 ## Summary
 
-Define one Arrow schema, **Variant 0.1**, for a variant call record, each 
-consisting of three entity types: 
+Define one Arrow schema, **Variant 0.1**, for a variant call record, which
+consists of three parts:
 
 - a **locus** (`chrom`, `start`, `end`, from RFC 0001)
-- the **alleles** at that locus (`ref` and a list of `alt`)
-- **observations** of those alleles in samples (genotypes, with per-allele phase), 
+- the **alleles** at that locus (`ref` and the list `alt`)
+- **observations** of those alleles in samples (genotypes, with per-allele
+  phase)
 
-as well as attributes at three levels:
+Attributes attach at three levels:
 
-  - attributes of the variant call record as a whole (`id`, `qual`, `filter`, INFO)
-  - attributes of an allele (INFO `Number=A`/`R`, parallel to `alt`)
-  - attributes of an observation (FORMAT). 
-  
-A record with no alternative allele is a reference-only site. A record with no 
+- the record as a whole (`id`, `qual`, `filter`, and INFO fields in `info`)
+- each allele (INFO fields with `Number=A` or `R`, as lists parallel to `alt`)
+- each observation (FORMAT fields, in `genotypes` or `samples`)
+
+A record with no alternative allele is a reference-only site. A gVCF block is a
+reference-only site that covers a span of the reference. A record with no
 observations is a sites-only record.
 
-VCF and BCF can be mapped onto this type, one row per record, with
-multi-allelic records kept whole. Declared INFO fields are typed children of
-one `info` struct. Observations have two interconvertible forms: 
+VCF and BCF records map onto this type, one row per record, with multi-allelic
+records kept whole. Declared INFO fields are typed children of one `info`
+struct. Observations have two interconvertible forms:
 
 - field-major (`genotypes`, one list per FORMAT key with one element per sample)
 - sample-major (`samples`, one struct per sample)
 
-GT is decoded into allele indices with per-allele phase, the only lossless encoding
-of VCF 4.4+ genotypes. The header is exposed out of band.
+GT is decoded into allele indices with per-allele phase, which represents every
+VCF 4.4+ genotype, including mixed phase. The header is exposed out of band.
 
 ## Motivation
 
-VCF has the widest spread of columnar representations of any format the
-member projects read, and they disagree on nearly every axis. Some emit a
-1-based `pos` and no `end`, so a region query cannot find a deletion that
-starts before the window. ALT is a list in some and a `|`-joined string in
-others. Some put every sample name into the Arrow schema, so two cohorts have
-different schemas. GT is kept as text, or decoded with one phase flag per call,
-which cannot represent `0/1|2`. An unparseable value and a `.` both become
-null. RFC 0001 settles the shared conventions; this RFC applies them to
-variants and settles the columns, the INFO and FORMAT type mapping, the GT
-encoding and the genotype layouts.
+In a variant call, a caller reports which alleles are present at a position on
+the reference, and which of them is carried by each of a collection of samples.
+
+Each variant call record identifies a locus, the reference allele and the
+alternative alleles. For each sample, it lists the alleles observed in that
+sample, together with their phase. Attributes can be attached at three levels:
+to the record as a whole, to each allele associated with a record, and to the
+observation of each sample's genotype.
+
+VCF and its binary form, BCF, define this model, and nearly all variant calls
+are distributed in them. The schema therefore uses their vocabulary. However,
+readers of VCF do not agree on how to represent the model as a table. Some
+readers emit no end position, so a region query cannot find a deletion that
+starts before the query window. Some put sample names in the schema, so tables
+from two cohorts have different schemas. Some store a single phase flag per
+genotype, which cannot represent a genotype such as `0/1|2`.
+
+This RFC defines the variant call as an Arrow record type and then specifies how
+VCF and BCF records map onto it. Details of the text and binary encodings are
+confined to the mapping rules.
 
 ## Specification
 
@@ -82,7 +94,7 @@ A variant call record has three parts, and attributes of each:
 
 | Column       | Logical type                                                                           | Nullable | Part                                               |
 | ------------ | -------------------------------------------------------------------------------------- | -------- | -------------------------------------------------- |
-| `chrom`      | string (RFC 0001 rule 7)                                                                        | no       | locus                                              |
+| `chrom`      | string (RFC 0001 rule 7)                                                               | no       | locus                                              |
 | `start`      | integer, signed (rule 5)                                                               | no       | locus                                              |
 | `end`        | integer, signed (rule 5)                                                               | no       | locus; exclusive end                               |
 | `ref`        | string                                                                                 | no       | alleles                                            |
@@ -95,9 +107,13 @@ A variant call record has three parts, and attributes of each:
 | `genotypes`  | struct\<sample_id: list<string>, {KEY}: list<T>[, other: list\<map\<string, string>>]> | yes      | observations, field-major; rules 17, 21            |
 | `samples`    | list\<struct\<sample_id: string, {KEY}: T[, other: map\<string, string>]>>             | yes      | observations, sample-major; rules 18, 21; optional |
 
-1. **Names and order.** Producers MUST emit columns under these names, in this
-   order when all are present. Projections and extra columns follow RFC 0001
-   rule 15; an extra column MUST NOT reuse these names.
+1. **Names, order and required columns.** Producers MUST emit columns under
+   these names, in this order when all are present. A producer MUST emit
+   `chrom`, `start`, `end`, `ref`, `alt`, `id`, `qual`, `filter` and `info` for
+   every input, and `genotypes` for every input that has samples (rule 17),
+   unless the caller requests a projection. `info_other` (rule 15) and `samples`
+   (rule 18) are optional. Projections and extra columns follow RFC 0001 rule
+   15; an extra column MUST NOT reuse these names.
 
 2. **Physical types.** The logical type string follows RFC 0001 rule 7; list<T>
    may be `List` or `LargeList`; map\<string, string> is Arrow `Map` with `Utf8`
@@ -105,9 +121,8 @@ A variant call record has three parts, and attributes of each:
    accept each equivalent physical type.
 
 3. **`chrom`.** The CHROM value. A producer MAY emit it as a `Dictionary`, in an
-   order the caller chooses (RFC 0001 rule 7); the `##contig` lines are one
-   order it can offer. A CHROM not in the dictionary's seed is appended, not an
-   error.
+   order the caller chooses (RFC 0001 rule 7). A CHROM not in the dictionary's
+   seed is appended, not an error.
 
 4. **Alleles.** `ref` is the reference allele at the locus, as written;
    producers MUST NOT change case. `alt` is the list of alternative alleles in
@@ -123,61 +138,34 @@ A variant call record has three parts, and attributes of each:
 
 5. **Extent.** `start` and `end` bound the reference span the record covers,
    0-based half-open (RFC 0001 rule 3), so that `[start, end)` is what a region
-   query overlaps against. For a record from VCF, `start` is POS − 1 and `end`
-   is the largest of:
+   query overlaps against. `start` is the position of the first base of `ref`.
+   `end` is the furthest reference position that `ref` or any allele of the
+   record reaches, so a deletion or gVCF block that begins before a window and
+   reaches into it is in the window. Rule A1 gives the computation for VCF.
+   `end` is a property of the record, and MUST NOT change with the sample
+   projection. What a region query returns is for a query RFC to define; this
+   rule fixes only the extent it operates on.
 
-   - `start + len(REF)`;
-   - INFO `END`, when present (VCF ≤ 4.4; deprecated in 4.5 but still written),
-     read as a 1-based inclusive end, which equals the exclusive 0-based end;
-   - for a symbolic ALT of type `<DEL>`, `<DUP>`, `<INV>`, `<CNV>` or their
-     subtypes, `start + len(REF) + |SVLEN|` for that allele, which is POS +
-     |SVLEN|: POS is the base before the variant, and SVLEN counts the variant's
-     bases, not that padding base. The absolute value covers files older than
-     4.4, which wrote a deletion's SVLEN negative. An `<INS>` contributes
-     nothing beyond `len(REF)`: its SVLEN counts inserted bases, which occupy no
-     reference;
-   - for a `<*>` or `<NON_REF>` allele, `start + max(LEN)` over the FORMAT `LEN`
-     values of **all** samples in the record, whether or not the caller selected
-     them. `end` is a property of the record, and MUST NOT change with the
-     sample projection.
-
-   These clauses apply whatever version the file declares. They are VCF 4.5's
-   definition of `END` (now a computed field) and of BCF `rlen`: the maximum of
-   the REF end, the SVLEN end and the `LEN` end, with `END` standing in for a
-   missing SVLEN or `LEN` as the specification itself prescribes for older
-   files. A file's index may place a record by `END` and REF alone, so a region
-   query through the index can miss a SVLEN-only deletion whose padding base
-   lies outside the region; a producer can only report that. Breakend records
-   (`ALT` containing `[` or `]`) use `start + len(REF)`. A producer that emits
-   1-based closed output (RFC 0001 rule 4) emits `start = POS` and the same
-   `end`. POS 0 (a telomere, a variant before the first base) gives `start = −1`
-   and `end = start + len(REF)`. A producer MUST represent it: this RFC narrows
-   RFC 0001 rule 6 to the signed physical types, `Int32` and `Int64`, because
-   `UInt32` cannot hold −1.
-
-   This extent is what a region query overlaps against: a deletion or gVCF
-   block that begins before a window and reaches into it is in the window.
-   Tabix and CSI indexes are built on POS, so an indexed reader has to test the
-   extent after seeking. What a region query returns is for a query RFC to
-   define; this rule fixes only the extent it operates on.
+   `start` can be −1, for a variant before the first base of a contig (VCF's POS
+   0, a telomere). A producer MUST represent it: this RFC narrows RFC 0001 rule
+   6 to the signed physical types, `Int32` and `Int64`, because `UInt32` cannot
+   hold −1. A producer that emits 1-based closed output (RFC 0001 rule 4) emits
+   `start + 1` and the same `end`.
 
 6. **Record attributes `id` and `qual`.** `id` holds the record's identifiers as
    a list; no identifier is the empty list (rule 7), and elements MUST NOT be
-   null. `qual` is the call quality, `Float32` (RFC 0001 rule 9); `.` MUST be
-   null, and NaN and infinities are values.
+   null. `qual` is the call quality, `Float32` (RFC 0001 rule 9), or null when
+   absent. NaN and infinities are values.
 
-7. **What `.` means in a fixed field.** The rule behind rules 4, 6 and 8: `.` in
-   a field whose value is a *set* (`id`, `alt`) is the empty set, a value, and
-   is an empty list; `.` in a field whose value is a *scalar* (`qual`) is
-   absence, and is null (RFC 0001 rule 10). `filter` has both states and the VCF
-   specification names them: `PASS` is the empty set of failed filters, and `.`
-   is absence (filters not applied), so it is the one field with both an empty
-   list and a null.
+7. **Empty sets and absent values.** A field whose value is a set (`id`, `alt`)
+   holds the empty list when the set is empty. That is a value, not a missing
+   field. A field whose value is a scalar (`qual`) is null when absent (RFC 0001
+   rule 10). `filter` has both states (rule 8), so it is the one field with both
+   an empty list and a null.
 
-8. **`filter`.** Three states, as the VCF specification defines them: `PASS`
-   MUST be an empty list; `.` (filters not applied) MUST be null; any other
-   value is the list of failed filter names. Elements MUST NOT be null.
-   Producers MUST NOT emit `["PASS"]`.
+8. **`filter`.** Three states: the empty list means the record passed every
+   filter; null means filters were not applied; otherwise the list holds the
+   names of the failed filters. Elements MUST NOT be null.
 
 ### Record and allele attributes (INFO)
 
@@ -191,49 +179,44 @@ per allele has to re-slice the allele attributes.
     child per declared key (RFC 0001 rule 13). The declared set defaults to the
     keys the `##INFO` lines declare, in header order; a producer MAY restrict it
     to a subset the caller names. The struct itself is non-nullable; a record
-    without INFO (`.`) has every child null or, for Flags, `false`.
+    without INFO has every child null or, for Flags, `false`.
 
 10. **Type mapping.** By declared Type:
 
-| VCF Type          | Arrow type |
-| ----------------- | ---------- |
-| Integer           | `Int32`    |
-| Float             | `Float32`  |
-| String, Character | `Utf8`     |
-| Flag              | `Boolean`  |
+    | VCF Type          | Arrow type |
+    | ----------------- | ---------- |
+    | Integer           | `Int32`    |
+    | Float             | `Float32`  |
+    | String, Character | `Utf8`     |
+    | Flag              | `Boolean`  |
 
-Integer MUST NOT be widened or narrowed; the reserved BCF values (−2³¹ … −2³¹ +
-7\) are errors (RFC 0001 rule 11). Float keeps 32-bit precision (RFC 0001 rule
-9).
+    Integer MUST NOT be widened or narrowed. Float keeps 32-bit precision (RFC
+    0001 rule 9).
 
 11. **Cardinality.** By declared Number:
 
-- `0` (Flag only) and `1` → scalar of the type above;
-- a fixed `n` > 1, `A`, `R`, `G` or `.` → `List<T>` with nullable elements.
-  Producers MUST NOT use `FixedSizeList`, because the whole field may be `.` and
-  the number of elements present may be shorter than declared.
-- A VCF 4.5 Number of `LA`, `LR`, `LG`, `P` or `M` (FORMAT only) → `List<T>`
-  with nullable elements, as above.
+    - `0` (Flag only) and `1` → scalar of the type above;
+    - a fixed `n` > 1, `A`, `R`, `G` or `.` → `List<T>` with nullable elements.
+      Producers MUST NOT use `FixedSizeList`, because the whole field may be
+      missing and the number of elements present may be shorter than declared.
+    - A VCF 4.5 Number of `LA`, `LR`, `LG`, `P` or `M` (FORMAT only) → `List<T>`
+      with nullable elements, as above.
 
 12. **Missing values** (RFC 0001 rule 10).
 
-    - A field absent from the record, or present as a whole-field `.`, is null.
+    - A field absent from the record, or present with a missing value, is null.
       The two are not distinguished.
-    - A `.` element inside a list is a null element. A list whose elements are
-      all `.` (`.,.,.`) MUST be emitted as null, the same as a whole-field `.`.
-      The length of an all-missing list tells a consumer nothing, and one
+    - A missing element inside a list is a null element. A list whose elements
+      are all missing MUST be emitted as null, the same as a missing field. The
+      length of an all-missing list tells a consumer nothing, and one
       representation of "no value" keeps validity the test for it (RFC 0001 rule
-      10). A list with some elements present keeps its null elements (`1,.` →
-      `[1, null]`).
-    - A BCF END_OF_VECTOR sentinel ends the list; the emitted list is shorter. A
-      BCF MISSING sentinel is a null element.
-    - A value whose text does not parse as the declared type, or whose element
-      count contradicts a fixed `n`, `A`, `R` or `G`, MUST be reported as an
-      error (RFC 0001 rule 11). Producers MUST NOT skip malformed INFO tokens.
+      10). A list with some elements present keeps its null elements.
+    - A value that does not parse as the declared type, or whose element count
+      contradicts a fixed `n`, `A`, `R` or `G`, MUST be reported as an error
+      (RFC 0001 rule 11). Producers MUST NOT skip malformed INFO values.
 
 13. **Flags.** A Flag child is non-nullable `Boolean`: `true` when the key is
-    present, `false` when absent. A Flag written with a value (`KEY=1`) is an
-    error.
+    present, `false` when absent.
 
 14. **Field definitions.** An `info` child carries no Arrow field metadata for
     its declared Number, Type or Description. The Arrow type of the child is
@@ -251,8 +234,8 @@ Integer MUST NOT be widened or narrowed; the reserved BCF values (−2³¹ … �
 
 16. **Type mapping.** FORMAT fields use the mapping in rules 10–12 with one
     exception: GT is always the struct in rule 19, whatever its declared Type.
-    There is no Flag in FORMAT. A FORMAT key whose field is absent for a sample
-    (trailing fields omitted, or `.`) is null for that sample.
+    There is no Flag in FORMAT. A FORMAT key whose value is absent or missing
+    for a sample is null for that sample.
 
 17. **Field-major form (required).** A producer that emits per-sample data MUST
     be able to emit `genotypes`, a struct whose first child is `sample_id` (rule
@@ -281,26 +264,23 @@ Integer MUST NOT be widened or narrowed; the reserved BCF values (−2³¹ … �
     producer MUST NOT emit both by default; if both are requested, both are
     emitted.
 
-19. **GT.** The GT value is decoded (RFC 0001, Scope) into
+19. **GT.** The genotype is decoded (RFC 0001, Scope) into
     `Struct<allele: List<Int32>, phased: List<Boolean>>`:
 
-    - `allele[i]` is the 0-based allele index of the *i*-th allele (0 = REF, *k*
-      = `alt[k − 1]`). A `.` allele is a null element.
-    - `phased[i]` is the phase indicator that precedes allele *i*: `true` for
-      `|`, `false` for `/`. For *i* = 0 it is the leading indicator when the
-      genotype has one (VCF 4.4+); otherwise it is inferred as VCF 4.4
-      specifies: `false` if any separator in the genotype is `/`, else `true`.
-      So `0/1` → `[false, false]`, `0|1` → `[true, true]`, `0/1|2` →
-      `[false, false, true]`, haploid `1` → `[true]`, `|0/1` → `[true, false]`.
-      This matches the per-allele phase bit that BCF stores.
+    - `allele[i]` is the 0-based allele index of the *i*-th allele (0 = `ref`,
+      *k* = `alt[k − 1]`). A missing allele is a null element.
+    - `phased[i]` is the phase of allele *i*: `true` when it is phased with the
+      allele before it, `false` when it is not. For *i* = 0 it is the phase of
+      the genotype as a whole. This is the per-allele phase bit that BCF stores;
+      rule A1 gives how VCF text writes it.
     - Both lists have the same length, which is the ploidy. Ploidy MAY differ
       between samples and between records.
-    - The whole struct is null when GT is `.` or absent for the sample. A GT
-      that does not parse is an error; alleles MUST NOT be dropped.
-    - An allele index is kept as written, even past `len(alt)`; a producer
-      MUST NOT check it against `alt`. A consumer that needs valid indices
-      checks them itself. An index that does not fit `Int32` is an error
-      (RFC 0001 rule 11).
+    - The whole struct is null when the genotype is missing for the sample. A
+      genotype that does not parse is an error; alleles MUST NOT be dropped.
+    - An allele index is kept as written, even past `len(alt)`; a producer MUST
+      NOT check it against `alt`. A consumer that needs valid indices checks
+      them itself. An index that does not fit `Int32` is an error (RFC 0001 rule
+      11).
 
 20. **Other genotype fields.** PS, LAA, LAD, LPL, LEN and every other FORMAT key
     are ordinary fields under rule 16. This RFC defines no dosage, phase-set or
@@ -332,13 +312,13 @@ Integer MUST NOT be widened or narrowed; the reserved BCF values (−2³¹ … �
 ### Header
 
 The stream carries only `composeq:schema` (rule 25). Everything else in the
-header is a fact about the source and is exposed out of band (RFC 0001 rule
-16). This RFC defines no `composeq:` key of its own.
+header is a fact about the source and is exposed out of band (RFC 0001 rule 16).
+This RFC defines no `composeq:` key of its own.
 
 23. **Contigs.** `##contig` lines, with their `length`, `md5`, `assembly` and
-    other attributes, are part of the header exposed by rule 24. Their names
-    and lengths are the contig lengths of RFC 0001 rule 17. No metadata key
-    carries them.
+    other attributes, are part of the header exposed by rule 24. Their names and
+    lengths are the contig lengths of RFC 0001 rule 17. No metadata key carries
+    them.
 
 24. **Header out of band.** A producer SHOULD expose, through a side channel
     next to the stream (RFC 0001 rule 16) and not in Arrow metadata:
@@ -359,22 +339,67 @@ header is a fact about the source and is exposed out of band (RFC 0001 rule
 ### Mapping from VCF text and BCF
 
 A1. **VCF text.** Fields are split as the VCF specification defines (`;` for ID,
-FILTER and INFO; `,` for ALT and list values; `:` for FORMAT). Percent
-encoding in INFO and FORMAT string values (`%3A` etc.) is undone (0001,
-Scope). Invalid UTF-8 is an error.
+FILTER and INFO; `,` for ALT and list values; `:` for FORMAT). Percent encoding
+in INFO and FORMAT string values (`%3A` etc.) is undone (0001, Scope). Invalid
+UTF-8 is an error.
+
+- **Missing values.** `.` in ID or ALT is the empty list, and `.` in QUAL is
+  null (rule 7). FILTER `PASS` MUST be emitted as the empty list and `.` as
+  null; producers MUST NOT emit `["PASS"]` (rule 8). A whole-field `.` in INFO
+  or FORMAT is a missing value, and a `.` element a missing element (rule 12):
+  `.,.,.` is null and `1,.` is `[1, null]`. A FORMAT field left out at the end
+  of a sample's fields is missing for that sample.
+
+- **Flags.** A Flag written with a value (`KEY=1`) is an error.
+
+- **Extent.** `start` is POS − 1, and `end` is the largest of:
+
+  - `start + len(REF)`;
+  - INFO `END`, when present (VCF ≤ 4.4; deprecated in 4.5 but still written),
+    read as a 1-based inclusive end, which equals the exclusive 0-based end;
+  - for a symbolic ALT of type `<DEL>`, `<DUP>`, `<INV>`, `<CNV>` or their
+    subtypes, `start + len(REF) + |SVLEN|` for that allele, which is POS +
+    |SVLEN|: POS is the base before the variant, and SVLEN counts the variant's
+    bases, not that padding base. The absolute value covers files older than
+    4.4, which wrote a deletion's SVLEN negative. An `<INS>` contributes nothing
+    beyond `len(REF)`: its SVLEN counts inserted bases, which occupy no
+    reference;
+  - for a `<*>` or `<NON_REF>` allele, `start + max(LEN)` over the FORMAT `LEN`
+    values of **all** samples in the record, whether or not the caller selected
+    them (rule 5).
+
+  These clauses apply whatever version the file declares. They are VCF 4.5's
+  definition of `END` (now a computed field) and of BCF `rlen`: the maximum of
+  the REF end, the SVLEN end and the `LEN` end, with `END` standing in for a
+  missing SVLEN or `LEN` as the specification itself prescribes for older files.
+  Breakend records (`ALT` containing `[` or `]`) use `start + len(REF)`. POS 0
+  gives `start = −1` and `end = start + len(REF)`. Tabix and CSI indexes are
+  built on POS, and may place a record by `END` and REF alone, so an indexed
+  reader has to test the extent after seeking, and a region query through the
+  index can miss a SVLEN-only deletion whose padding base lies outside the
+  region; a producer can only report that.
+
+- **GT.** Allele indices are separated by `|` (phased) or `/` (unphased), and
+  `phased[i]` is the separator before allele *i*. For *i* = 0 it is the leading
+  separator when the genotype has one (VCF 4.4+); otherwise it is inferred as
+  VCF 4.4 specifies: `false` if any separator in the genotype is `/`, else
+  `true`. So `0/1` → `[false, false]`, `0|1` → `[true, true]`, `0/1|2` →
+  `[false, false, true]`, haploid `1` → `[true]`, `|0/1` → `[true, false]`. A
+  `.` allele is a null element, and a GT of `.` is a null struct (rule 19).
 
 A2. **BCF.** `start` is the stored 0-based `pos`. `rlen` is used as `len(REF)`
-for `end`. Typed-vector MISSING and END_OF_VECTOR map as in rule 12. The GT
-vector decodes per allele as `(v >> 1) − 1` with phase bit `v & 1`;
-END_OF_VECTOR padding beyond a sample's ploidy is removed.
-Dictionary-encoded strings resolve through the header dictionary. A BCF and
-the VCF text it was converted from MUST produce equal tables up to the
-physical-type equivalences in rule 2.
+for `end`. A typed-vector MISSING value is a null element, and an END_OF_VECTOR
+sentinel ends the list, so the emitted list is shorter (rule 12). The other
+reserved integer values (−2³¹ + 2 … −2³¹ + 7) MUST be reported as errors (RFC
+0001 rule 11). The GT vector decodes per allele as `(v >> 1) − 1` with phase bit
+`v & 1`; END_OF_VECTOR padding beyond a sample's ploidy is removed.
+Dictionary-encoded strings resolve through the header dictionary. A BCF and the
+VCF text it was converted from MUST produce equal tables up to the physical-type
+equivalences in rule 2.
 
 A3. **gVCF.** Reference blocks (`ALT` of `<*>` or `<NON_REF>` with INFO `END` or
 FORMAT `LEN`) are records like any other and pass through with their `end`
-computed by rule 5. Producers MUST NOT merge, expand or drop them (0001,
-Scope).
+computed by rule 5. Producers MUST NOT merge, expand or drop them (0001, Scope).
 
 ## Rationale and alternatives
 
@@ -383,13 +408,13 @@ precomputes an end, and region overlap on variants needs it. The VCF 4.5
 definition depends on INFO, ALT and FORMAT together, which stretches 0001,
 Scope's "needs only that field" boundary. It is included anyway because `end` is
 a locus column under RFC 0001 rule 1, and a locus column that is sometimes
-absent is worse than one whose definition is intricate. The exact rule 5 is new;
-the conformance fixtures are meant to pin it down. Readers differ from it today:
-noodles' `variant_end` ignores SVLEN before VCF 4.5, and from 4.5 takes SVLEN as
-a length from POS, one base short for a deletion, and counts an `<INS>`. noodles
-also returns no position for POS 0, so a producer built on it (oxbow today)
-emits null there and such records never match a region query; both are errors
-under rule 5.
+absent is worse than one whose definition is intricate. The exact computation in
+rule A1 is new; the conformance fixtures are meant to pin it down. Readers
+differ from it today: noodles' `variant_end` ignores SVLEN before VCF 4.5, and
+from 4.5 takes SVLEN as a length from POS, one base short for a deletion, and
+counts an `<INS>`. noodles also returns no position for POS 0, so a producer
+built on it (oxbow today) emits null there and such records never match a region
+query; both are errors under rules 5 and A1.
 
 **`alt` as a list, not a joined string.** datafusion-bio-formats' `|`-joined
 string exists for a downstream VEP engine. Every other Arrow reader and the PGEN
@@ -417,9 +442,9 @@ and a REF-first list is a trivial projection.
 encodings. oxbow and Hail use empty-list/null/list; Glow and duckhts use
 `["PASS"]`. The empty list makes "passed" equal to "no failures", which is what
 it means, and lets `len(filter) == 0` test for PASS without a string compare.
-The Glow form keeps the literal text and survives `array_join` round trips,
-but it makes one state a string to compare. GA4GH/ADAM's three booleans were not adopted because the
-failed names are needed anyway.
+The Glow form keeps the literal text and survives `array_join` round trips, but
+it makes one state a string to compare. GA4GH/ADAM's three booleans were not
+adopted because the failed names are needed anyway.
 
 **INFO in a struct.** RFC 0001 rule 13 recommends it. Top-level `INFO_*` columns
 (datafusion-bio-formats, Glow, duckhts) are easier in SQL but collide with
@@ -559,9 +584,9 @@ what this RFC takes from each:
   sample names, raw INFO text by default. Prior art for the optional `samples`
   form and a warning about dropping sample identity.
 - **duckhts.** The clearest missing-value contract surveyed (absent → NULL, `.`
-  element → NULL element, END_OF_VECTOR → shorter list), adopted in rule 12.
-  `read_geno`'s `alleles` + `phase_before` is the same GT encoding as rule 19
-  under another name, and its separate `read_bcf_samples` table is the
+  element → NULL element, END_OF_VECTOR → shorter list), adopted in rules 12 and
+  A2. `read_geno`'s `alleles` + `phase_before` is the same GT encoding as rule
+  19 under another name, and its separate `read_bcf_samples` table is the
   normalized alternative to rule 21.
 - **vcf2parquet.** One row per ALT, with A/R/G re-slicing and GT re-coding to
   biallelic. Evidence that splitting belongs in a derived RFC with a defined
@@ -623,9 +648,9 @@ what this RFC takes from each:
 ## Unresolved questions
 
 None at present. Earlier drafts asked which genotype form is required
-(field-major; see Rationale), whether `PASS` is an empty list or `["PASS"]`
-(an empty list; rule 8), and whether an allele index past `len(alt)` is an
-error (it is kept as written; rule 19).
+(field-major; see Rationale), whether `PASS` is an empty list or `["PASS"]` (an
+empty list; rule 8), and whether an allele index past `len(alt)` is an error (it
+is kept as written; rule 19).
 
 ## Conformance
 
