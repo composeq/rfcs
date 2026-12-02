@@ -206,7 +206,7 @@ blocks for BED12), with the types of their autoSql definitions.
 `peak` is a community convention for "unused" and MUST be kept as `-1` (RFC 0001
 rule 10). A producer SHOULD also accept the plain forms `bed3` to `bed12`,
 `bedN+` (the standard columns plus `rest`) and `bedN+M` (`M` untyped string
-attributes named `field1` to `fieldM`, TBD).
+attributes, named by the producer).
 
 A6. **autoSql.** A producer that types attributes from autoSql MUST use this
 mapping:
@@ -386,9 +386,8 @@ this RFC follows and departs from:
 
 ## Unresolved questions
 
-1. **`bedN+M` field names** (rule A5). `field1`…`fieldM`, or UCSC's convention?
-2. **Named-set spelling** (rule A5). `narrowPeak` (ENCODE's) or `narrow_peak`?
-3. **Other UCSC variants** (bedDetail, bedRnaElements). Add them as named sets
+1. **Named-set spelling** (rule A5). `narrowPeak` (ENCODE's) or `narrow_peak`?
+2. **Other UCSC variants** (bedDetail, bedRnaElements). Add them as named sets
    now, or leave them to callers?
 
 ## Conformance
