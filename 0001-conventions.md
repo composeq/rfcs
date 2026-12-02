@@ -195,7 +195,9 @@ parent.
     holds. The remainder column is never null: its value is an empty container
     when nothing remains for a given record. Its name and shape are set by the
     schema RFC. It SHOULD mirror the layout of the variable columns it
-    complements (top-level or nested).
+    complements (top-level or nested). A producer MAY restrict a remainder column to the
+    fields a caller selects, or to all but those; the fields left out are
+    dropped (rule 11).
 
 ### Names
 
