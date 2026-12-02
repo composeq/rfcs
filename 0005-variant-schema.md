@@ -213,9 +213,11 @@ per allele has to re-slice the allele attributes.
       length of an all-missing list tells a consumer nothing, and one
       representation of "no value" keeps validity the test for it (RFC 0001 rule
       10). A list with some elements present keeps its null elements.
-    - A value that does not parse as the declared type, or whose element count
-      contradicts a fixed `n`, `A`, `R` or `G`, MUST be reported as an error
-      (RFC 0001 rule 11). Producers MUST NOT skip malformed INFO values.
+    - A value that does not parse as the declared type MUST be reported as an
+      error (RFC 0001 rule 11).
+    - A list is kept as written, even when its length differs from what a
+      fixed `n`, `A`, `R` or `G` implies; a producer MUST NOT check it. A
+      consumer that needs the lengths to match checks them itself.
 
 13. **Flags.** A Flag child is non-nullable `Boolean`: `true` when the key is
     present, `false` when absent.
@@ -555,11 +557,15 @@ is lossless, is what noodles and htslib hand back, and is what oxbow and duckhts
 4.4 file round-trips; the inference for files that omit it follows the
 specification text.
 
-**Allele indices kept as written.** An index past `len(alt)` is malformed, but
-noodles and BCF's encoding accept it, and checking it would make a strict
-producer reject files every other reader opens. Like a GFF3 `Parent` that may
-not exist (RFC 0007), it is a relationship between fields that the schema
-records rather than validates.
+**Allele indices and list lengths kept as written.** An index past `len(alt)`
+is malformed, but noodles and BCF's encoding accept it, and checking it would
+make a strict producer reject files every other reader opens. Like a GFF3
+`Parent` that may not exist (RFC 0007), it is a relationship between fields
+that the schema records rather than validates. A list whose length differs
+from its `Number` is the same kind of relationship: noodles and, as far as
+the survey went, htslib read it as written, and checking `G` would need each
+sample's ploidy while INFO is parsed. A tool that drops alleles without
+re-slicing its `A` fields would otherwise make the whole file unreadable.
 
 **`Int32` allele indices.** BCF allows up to 2³¹ − 2 alleles. `Int8` (VCF Zarr,
 scikit-allel) saves memory but caps alleles at 127, which large multi-allelic
@@ -696,10 +702,11 @@ output, in both genotype forms. It tests the mapping, not parsing. Fixtures:
   schema or on any field; no `info` child carries field metadata;
 - round trip: field-major → sample-major → field-major is the identity,
   `sample_id` included;
-- a GT allele index past `len(alt)` (`0/7` with one ALT), kept as written;
+- a GT allele index past `len(alt)` (`0/7` with one ALT), kept as written; a
+  Number=A field with the wrong count, kept as written;
 - error cases: a non-integer in an Integer field, a Flag with a value, a GT with
-  an unparseable allele or an index past 2³¹ − 1, a Number=A field with the
-  wrong count, a POS past 2³¹ − 1 under `Int32`;
+  an unparseable allele or an index past 2³¹ − 1, a POS past 2³¹ − 1 under
+  `Int32`;
 - the RFC 0001 checks (labels, 1-based output, nulls).
 
 ## Future possibilities
