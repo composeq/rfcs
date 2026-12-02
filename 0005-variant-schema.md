@@ -402,8 +402,13 @@ reserved integer values (−2³¹ + 2 … −2³¹ + 7) MUST be reported as erro
 Dictionary-encoded strings resolve through the header dictionary. CHROM is
 stored as an index into the header's contig dictionary, so a producer that
 emits `chrom` as a dictionary in that order (rule 3) can use the stored index
-directly. A BCF and the VCF text it was converted from MUST produce equal tables
-up to the physical-type equivalences in rule 2.
+directly.
+
+BCF stores typed values, not text, so the catch-alls (rules 15 and 17) hold
+each value's VCF text as rendered by the producer. A BCF and the VCF text it
+was converted from MUST produce equal tables up to the physical-type
+equivalences in rule 2, except in the catch-alls, since the same value can be
+written as text in more than one way (`1.5`, `1.50`).
 
 A3. **gVCF.** Reference blocks (`ALT` of `<*>` or `<NON_REF>` with INFO `END` or
 FORMAT `LEN`) are records like any other and pass through with their `end`

@@ -302,6 +302,13 @@ string, and oxbow and datafusion-bio-formats keep it that way. A list of fields
 would save a split, but a consumer that wants fields typed declares them, and
 the string is lossless as it is.
 
+**autoSql widths kept.** A file's autoSql fixes each column's type for every
+record, so the declared width is kept (rule A6). Tables from files that
+declare different widths for the same column are combined by a cast. This
+differs from SAM tags (RFC 0006 rule 16), whose width varies from record to
+record within one file, so that no declared width can hold the file.
+datafusion-bio-formats widens every autoSql integer to 64 bits.
+
 **narrowPeak `-1` kept.** Every tool surveyed keeps it, and ENCODE's autoSql
 describes it as a convention, not a type-level "no value". Under RFC 0001 rule
 10 a placeholder inside the field's domain is kept.
@@ -379,12 +386,9 @@ this RFC follows and departs from:
 
 ## Unresolved questions
 
-1. **autoSql integer widths** (rule A6). This draft keeps the declared width;
-   datafusion-bio-formats widens to 64 bits. Should a declared width be kept
-   when it differs between files of the same kind?
-2. **`bedN+M` field names** (rule A5). `field1`…`fieldM`, or UCSC's convention?
-3. **Named-set spelling** (rule A5). `narrowPeak` (ENCODE's) or `narrow_peak`?
-4. **Other UCSC variants** (bedDetail, bedRnaElements). Add them as named sets
+1. **`bedN+M` field names** (rule A5). `field1`…`fieldM`, or UCSC's convention?
+2. **Named-set spelling** (rule A5). `narrowPeak` (ENCODE's) or `narrow_peak`?
+3. **Other UCSC variants** (bedDetail, bedRnaElements). Add them as named sets
    now, or leave them to callers?
 
 ## Conformance

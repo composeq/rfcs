@@ -377,8 +377,12 @@ A2. BAM records map as follows.
   `l_seq` before treating an empty quality slice as absent, because some
   libraries return the same empty slice for both.
 - Tags are decoded from the binary aux fields. Integer widths are unified (rule
-  16). `tags_other` renders them as SAM text does: every integer type
-  `c C s S i I` is written as `i:`, and `B` subtypes keep their letter.
+  16). BAM stores typed values, not text, so `tags_other` holds each value's
+  SAM text as rendered by the producer: every integer type `c C s S i I` is
+  written as `i:`, and `B` subtypes keep their letter. A BAM and the SAM text
+  it was converted from give equal tables except in `tags_other`, since the
+  same value can be written as text in more than one way (`f:1.5`,
+  `f:1.50`).
 
 ### Mapping from CRAM
 
@@ -632,9 +636,10 @@ declaration is an error (rule 16).
 
 The conformance suite will provide SAM text inputs with their BAM and, where a
 reference is available, CRAM equivalents, and the expected output table as Arrow
-IPC. The three encodings of one input give the same table. The fixtures test the
-mapping from parsed records to columns, not parsing. In addition to the RFC 0001
-checks for position columns, they cover:
+IPC. The three encodings of one input give the same table, except in
+`tags_other` (rule A2). The fixtures test the mapping from parsed records to
+columns, not parsing. In addition to the RFC 0001 checks for position columns,
+they cover:
 
 - a placed unmapped read (0x4, RNAME and POS set, CIGAR `*`): `chrom` and
   `start` kept, `end == start`, `cigar` null, `mapping_quality` as stored;

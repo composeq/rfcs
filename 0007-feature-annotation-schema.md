@@ -13,8 +13,8 @@ supersedes:
 ## Summary
 
 Define one Arrow schema, **Feature 0.1**, for records defining hierarchical
-genomic features, such as genes and transcripts and their parts, with one row
-per part. The model is based on the GFF (general feature format) and GTF (gene
+genomic features, such as genes, transcripts and their parts, with one row
+per feature. The model is based on the GFF (general feature format) and GTF (gene
 transfer format).
 
 The required columns are the locus (`chrom`, `start`, `end`, `strand`), the
@@ -192,8 +192,7 @@ These expand as follows:
 17. Producers SHOULD set each field's `nullable` flag as in the table. A
     placeholder that means no data becomes null (RFC 0001 rule 10); rule A3
     lists the placeholders of GFF3 and GTF. Anything a producer cannot parse
-    from a source MUST be reported as an error (RFC 0001 rule 11). Records MUST
-    NOT be skipped silently.
+    from a source MUST be reported as an error (RFC 0001 rule 11).
 
 ### Metadata
 
@@ -234,7 +233,7 @@ require a type. `.` in column 9 means no attributes and gives an empty
 `attributes_other`. GTF calls column 8 "frame"; it has the same meaning as GFF3
 phase. A line with fewer than nine tab-separated columns, a non-integer
 position, a non-numeric score, and a phase other than `0`, `1`, `2` or `.` MUST
-be reported as errors.
+be reported as errors. A feature line MUST NOT be skipped silently.
 
 A4. **`type`.** For GFF3, column 3 is a Sequence Ontology term or accession. For
 GTF it is a feature name (`exon`, `CDS`, `5UTR`, …).
@@ -431,7 +430,7 @@ is a one-line operation downstream.
 
 **Stopping at `##FASTA`.** Readers that do not stop either skip sequence lines
 as parse failures (oxbow, datafusion-bio-formats) or raise (Exon). Because rule
-17 forbids silent skipping, a producer that does not stop would have to raise on
+A3 forbids silent skipping, a producer that does not stop would have to raise on
 every GFF3 with embedded sequence.
 
 **Directives out of band.** The directives are few, free-form and needed by no
