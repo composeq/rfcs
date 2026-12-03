@@ -415,6 +415,18 @@ FORMAT `LEN`) are records like any other and pass through with their `end`
 computed by rules 5 and A1. Producers MUST NOT merge, expand or drop them (RFC
 0001, Scope).
 
+### Input the specifications leave undefined
+
+The VCF specification writes a missing value as `.` and has no form for an
+empty one, but real files contain them. One case, with a recommendation rather
+than a rule:
+
+- An empty INFO or FORMAT value (`KEY=`, an empty sample field) or an empty
+  list element (`1,,2`), which annotation tools write when a source field is
+  blank. Recommend: read it as missing, like `.` (rule 12), as htslib does. VCF
+  and BCF cannot carry an empty value distinct from a missing one, so this
+  reading also keeps a VCF and the BCF converted from it equal (rule A2).
+
 ## Rationale and alternatives
 
 **`end` computed in the schema.** Every surveyed project except oxbow
