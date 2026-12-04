@@ -109,12 +109,21 @@ transform on the input before the operation.
    apart, for example by a group column or by a separate value column per group;
    this RFC does not fix how.
 
-3. **Contig lengths.** The operation requires contig lengths (RFC 0001 rule 17).
-   A member on a contig not in the list MUST be dropped. If no length is
-   available for a contig, an implementation MUST refuse rather than guess. Any
-   part of a member outside `[0, length)` of its contig is cut off, and a member
-   entirely outside its contig contributes nothing. A producer SHOULD emit a
-   warning if members partially or fully outside a contig are detected.
+3. **Contig lengths.** The operation takes a list of contigs, each with its
+   length when the length is known (RFC 0001 rule 17). The caller MAY take the
+   list from the source or supply it from elsewhere, such as a genome assembly.
+   A member on a contig not in the list MUST be dropped.
+
+   - When the zones are the contigs (rule 4), an implementation MUST report an
+     error for a contig whose length is not known, since such a contig has no
+     end to lay a grid on. It MUST NOT guess the length.
+   - A zone from a zone table MAY lie on a contig whose length is not known.
+     The contig is then treated as having no end: a zone on it is out of bounds
+     (rule 9) only when it starts before 0.
+   - Any part of a member before 0 or past its contig's known length is cut
+     off, and a member entirely outside its contig contributes nothing. A
+     producer SHOULD emit a warning if members partially or fully outside a
+     contig are detected.
 
 4. **Zones.** By default each contig is a zone. Otherwise the caller gives a
    zone table of intervals, which may overlap, repeat and appear in any order.
@@ -303,9 +312,10 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     bounded intermediate, such as a median or a mode, is *holistic*: it cannot
     be computed from merged summaries.
 
-09. **Out-of-bounds zones.** A zone is **out of bounds** when `start < 0` or
-    `end > length(chrom)`. When the zones come from a zone table, the caller
-    MUST choose a policy for such zones:
+09. **Out-of-bounds zones.** A zone is **out of bounds** when `start < 0` or,
+    when the length of its contig is known, `end > length(chrom)` (rule 3).
+    When the zones come from a zone table, the caller MUST choose a policy for
+    such zones:
 
     - `error`: the operation fails on the first out-of-bounds zone.
     - `pad`: the zone is used as given. A cell partially or entirely outside the
@@ -419,6 +429,16 @@ presence of a column. Strand is also one case of a wider need: a track, a sample
 or a cell barcode splits a table the same way. So the caller names the group
 columns, and nothing is split unless it asks.
 
+**A contig without a known length can hold zones but cannot be one.** A
+tabix or CSI index names its contigs but stores no lengths, so a BED or GFF
+file often cannot say how long its contigs are. A zone from a zone table has
+its own start and end, and its grid needs nothing else, so rule 3 lets it lie
+on such a contig. The only check lost is whether the zone runs past the
+contig's real end. A whole contig used as a zone has no end without its length,
+and an implementation that took the end from the members would make the output
+depend on the data. The caller can always supply the lengths from the genome
+assembly instead.
+
 **Output naming is the API's.** An earlier draft named every output column after
 its aggregate. That ruled out reasonable choices an API might make, such as
 keeping the input column's name or returning one struct per column with a field
@@ -426,7 +446,7 @@ per statistic. What a consumer needs is that a column's meaning can be read from
 its name or its struct field.
 
 **Dropped members are the API's to report.** Rule 3 drops members on contigs
-without a length, and a caller should be able to learn how many. The output has
+not in the list, and a caller should be able to learn how many. The output has
 no place for that count, and metadata is not the place (RFC 0001 rule 16), so
 how to report it is the API's choice.
 
@@ -689,6 +709,12 @@ lengths.
     `[130,160)` and `[160,200)`. The same row with `start = 100` and
     `end = 200` gives the same cells; with `end = 210` it is an error, and so
     is the edge list `[100, 160, 130, 200]`.
+
+22. **A contig of unknown length.** Contigs `[("c", null)]` and one member
+    `[100,150)`. A grid on the contigs, with `bin_size = 100`, is an error. A
+    zone table with the zone `[0,300)` under `error`, with `bin_size = 100`,
+    gives three cells with `count` 0, 1 and 0. The zone `[-10,300)` under
+    `error` is an error.
 
 ## Future possibilities
 
