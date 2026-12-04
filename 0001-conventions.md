@@ -100,10 +100,14 @@ parent.
    query was written in: `start` is the 1-based index of the first base, `end`
    of the last, and an empty interval has `start == end + 1`. Positions in a
    stream are all canonical or all 1-based. The producer MUST then set the field
-   metadata key `composeq:base` to `"1"` on every column that holds a start or a
-   single position, under any prefix or suffix (`start`, `pos`, `mate_start`,
-   `start1`, `thick_start`). `end` needs no label: the exclusive 0-based end and
-   the inclusive 1-based end are the same number. Such output is for the caller
+   metadata key `composeq:base` to `"1"` on every column that its schema RFC
+   defines as a start or a single position, such as `start`, `pos`,
+   `mate_start`, `start1` or `thick_start`. The producer MUST NOT shift or label
+   any other column on its own, whatever its name. When the caller names
+   another column as holding a start or a single position, such as a declared
+   attribute, the producer MAY shift and label that column as well. `end` needs
+   no label: the exclusive 0-based end
+   and the inclusive 1-based end are the same number. Such output is for the caller
    at the point it asked: the label is lost at the first engine that drops
    metadata (rule 16), after which the data reads as canonical and is wrong by
    one. 1-based positions MUST NOT be written to a stored format: a producer
@@ -267,6 +271,13 @@ first engine that drops field metadata (Polars and DuckDB drop it on import), so
 in stored files means that data which outlives an engine is canonical. Dropping
 1-based output altogether would lose oxbow's `coords="11"`, which its users rely
 on.
+
+**1-based output covers only the schema's own position columns.** Files carry
+all sorts of extra columns, and some of them may hold positions. A schema RFC
+cannot list them in advance, and a producer cannot tell them apart from offsets
+or other integers by their names. So rule 4 shifts only the columns the schema
+defines, and accepts that any other position column stays as it was in the
+source unless the caller names it.
 
 **`end`, although it is a reserved word.** `end` has to be quoted in DuckDB and
 often in DataFusion. The alternatives (`stop`, `end_pos`) would break the one

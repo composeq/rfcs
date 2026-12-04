@@ -101,14 +101,16 @@ rasterization) or how intervals are stored or indexed.
    the stream (RFC 0001 rule 13); how a producer arrives at that declaration is
    its own concern.
 
-3. **Positions and offsets.** An attribute that holds a position on the
-   reference (the bound of a thick region, a summit) is a position column and
+3. **Positions and offsets.** An attribute that a mapping below defines as a
+   position on the reference, such as `thick_start`, is a position column. It
    follows RFC 0001 rule 4 on 1-based output: a start or single position is
-   incremented and labeled, an end is unchanged. An attribute that holds an
+   incremented and labeled, and an end is unchanged. An attribute that holds an
    offset relative to `start` (a block start, a peak offset) is not a position:
    it is never labeled and never changes with the convention. A producer MUST
-   NOT shift or label an attribute it cannot tell is a position; the mappings
-   below say which of their fields are.
+   NOT, on its own, shift or label any attribute that the mappings do not
+   define as a position, such as a declared or autoSql attribute, whatever its
+   name. It MAY do so when the caller names the attribute as a position (RFC
+   0001 rule 4).
 
 4. **Sub-intervals.** An interval with internal structure (the exons of a
    transcript, the blocks of a BED12 record) MAY carry it as two attribute
