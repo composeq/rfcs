@@ -91,7 +91,8 @@ zone from the input's `-` track, from 5′ to 3′.
 
 Deriving members from records with structure, such as the aligned blocks of a
 read, the exons of a gene, the blocks of a BED12, or one base of each, is a
-transform on the input before the operation.
+transform on the input before the operation. So is mapping the characters of a
+sequence to numbers, such as marking each G or C to compute GC content.
 
 ### Inputs
 
@@ -217,8 +218,9 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     | `sum` (MAY)     | the sum of the target column over the members                             | `Float64` |
 
 08. **Resampling.** A **raster** assigns at most one value to each base, within
-    a group (rule 2) and a value column. Its values may be of any type. A raster
-    is given in one of three ways:
+    a group (rule 2) and a value column. Its values are numbers, except in a
+    sequence, whose values are characters. A raster is given in one of three
+    ways:
 
     - a member table that is disjoint (RFC 0003) within each group; an RFC 0004
       run-form table is one;
@@ -252,10 +254,13 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     `value` is lossless and keeps the track's type. It is defined only when the
     grid refines the raster's runs and gaps. An implementation MUST report an
     error for a cell that contains the edge of a run in its interior, whether
-    the other side is another run or a gap. `value` applies to values of any
-    type, including sequences, where the values are characters. The other
-    statistics, and the rules for empty cells, NaN and types below, apply only
-    to numeric values.
+    the other side is another run or a gap. Each base of a sequence is a run of
+    its own, so over a sequence `value` is defined only on a one-base grid,
+    which is slicing (rule 11). The other statistics, and the rules for empty
+    cells, NaN and types below, need numbers. An implementation MUST report an
+    error for a request of any of them over a sequence. A caller who wants them
+    from a sequence first maps its characters to numbers and resamples
+    the numeric raster that results.
 
     **Empty cells.** A cell with no overlapping members is **empty**. Its
     aggregates take the values their definitions give on no input:
@@ -502,6 +507,18 @@ which is what a training loader wants, and a ragged request never fails. A
 dense `bins = N` grid fixes the length without the data, so an API may give it
 the fixed form without being asked. How a caller asks for a shape, and what an
 API gives when it is not asked, are left to the API, as output naming is.
+
+**Sequences are sliced, not summarized.** A sequence fits the definition of a
+raster, but its values are characters, and RFC 0004 signal values are numbers.
+Allowing characters in RFC 0004 would put a condition on every rule that
+assumes numbers, such as NaN, fills, sums and the tensor hand-off, for the sake
+of string-valued runs that nobody asks for. So a sequence takes part only in
+slicing. Statistics of a sequence, such as GC content or the frequency of each
+base, are statistics of numbers derived from it. That derivation has many
+reasonable forms: whether soft-masked lowercase counts, whether `N` and other
+ambiguity codes are gaps or zeros, and which encoding a model expects. Fixing
+one would rule out the others, so the derivation is left to the caller, as the
+derivation of members from records is.
 
 **A required out-of-bounds policy, not a default.** No out-of-bounds behavior is
 used by more than a third of the tools surveyed, so any default would surprise
@@ -752,6 +769,12 @@ lengths.
     *L* = 10 for it is an error at the second zone, and a request that states
     no *L* gives a ragged list column. A slice of the zone `[0,10)` alone,
     with no *L* stated, is ragged although its only row has 10 elements.
+
+24. **A sequence is sliced, not summarized.** A sequence `ACGTACGTAC` on a
+    contig of length 10. With `bin_size = 1` under `value`, it gives the ten
+    characters. With `bin_size = 2` under `value`, it is an error at the first
+    cell, since `A` and `C` differ. Under `mean` or `bases_covered`, with any
+    grid, it is an error.
 
 ## Future possibilities
 
