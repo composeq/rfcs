@@ -340,6 +340,21 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     so that a consumer that fills gaps writes 0 there. Otherwise, a caller who
     needs the distinction between 0 and no data can request all cells.
 
+    In zone form, the form of the list columns (RFC 0004 rule 10) MUST follow
+    from the request and not from the data, so an implementation knows the
+    form, and *L* for the fixed form, before it computes any row. This RFC does
+    not fix how a caller asks for a form, or which form an API gives when the
+    caller does not ask. It sets only these limits:
+
+    - When the output is in the fixed form, an implementation MUST report an
+      error for a row with any number of cells other than *L*.
+    - A dense grid `bins = N` that keeps every cell gives each row exactly *N*
+      cells. An implementation MAY give such a request the fixed form with
+      *L* = *N* without being asked. It MUST report an error for a request
+      that pairs such a grid with any other *L*.
+    - Under any other grid, rows can differ in length. An implementation MUST
+      NOT give the fixed form unless the request states *L*.
+
 ### Slicing and orientation
 
 11. **Slicing.** A **slice** is resampling under `value` onto a grid of fixed
@@ -349,7 +364,9 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     element of a slice holds the value of one base. A slice selects values and
     computes no statistics.
 
-    - For a signal, each element has the type of its value column.
+    - For a signal, each element has the type of its value column. A slice
+      has one element per base of its zone, so it is in the fixed form only
+      when the request states its length (rule 10).
     - For a sequence, a slice is a string of the same type as `sequence`, with
       one character per base, kept exactly as RFC 0002 rule 3 requires. It is
       not a signal table. Under `pad` (rule 9), each position outside the contig
@@ -474,6 +491,17 @@ was resampling under `value` on a one-base grid, and the two RFCs described the
 same computation twice. Treating a sequence as a raster whose values are
 characters extends the same definition to FASTA. The out-of-bounds policy and
 orientation apply to any zone table, so they live in rules 9 and 12.
+
+**The request decides the list shape.** An earlier draft had the producer
+choose `FixedSizeList` whenever the lengths in its output happened to agree. A
+stream has one schema, so the producer then had to read every zone before
+emitting a row, and a stream of zones had no fixed form at all, although that
+is the tensor path's own case. With the shape taken from the request, every
+path is one pass. A fixed request fails loudly on a row of another length,
+which is what a training loader wants, and a ragged request never fails. A
+dense `bins = N` grid fixes the length without the data, so an API may give it
+the fixed form without being asked. How a caller asks for a shape, and what an
+API gives when it is not asked, are left to the API, as output naming is.
 
 **A required out-of-bounds policy, not a default.** No out-of-bounds behavior is
 used by more than a third of the tools surveyed, so any default would surprise
@@ -715,6 +743,15 @@ lengths.
     zone table with the zone `[0,300)` under `error`, with `bin_size = 100`,
     gives three cells with `count` 0, 1 and 0. The zone `[-10,300)` under
     `error` is an error.
+
+23. **The request decides the shape.** Zones `[0,100)` and `[0,50)`, a raster
+    with one run `[0,100)`. A dense grid with `bins = 10` gives 10 cells in
+    each row. In the fixed form its value lists are `FixedSizeList[10]`, and a
+    request that pairs it with *L* = 5 is an error. A grid with
+    `bin_size = 10` gives rows of 10 and 5 cells. A request that states
+    *L* = 10 for it is an error at the second zone, and a request that states
+    no *L* gives a ragged list column. A slice of the zone `[0,10)` alone,
+    with no *L* stated, is ragged although its only row has 10 elements.
 
 ## Future possibilities
 

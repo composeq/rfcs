@@ -221,11 +221,21 @@ Each row corresponds to a zone and the tracks that cover it.
     it. A producer SHOULD set `composeq:fill` on each list field to indicate how
     to fill nulls at tensor hand-off (RFC 0001 rule 12).
 
-10. **Shape.** A list column SHOULD be `FixedSizeList<T>[L]` when every row has
-    the same *L*, and `List<T>` or `LargeList<T>` otherwise. A producer that
-    answers zones of differing length MUST use `List<T>` or `LargeList<T>` or
-    report an error; it MUST NOT clip or pad a zone to make lengths agree. For
-    large zones and large *L*, `LargeList<T>` is the recommended type.
+10. **Shape.** The list columns of a zone-form table take one of two forms:
+
+    - The **fixed form**, `FixedSizeList<T>[L]`, in which every row has the
+      same length *L*.
+    - The **ragged form**, `List<T>` or `LargeList<T>`, in which rows may
+      differ in length. For large zones and large *L*, `LargeList<T>` is the
+      recommended type.
+
+    A producer that emits a stream MUST fix the form, and *L* for the fixed
+    form, before it emits the first row. It MUST NOT choose the form from the
+    lengths of the rows, so a ragged column stays ragged even when every row
+    it holds has the same length. In the fixed form, a producer MUST report an
+    error for a row of any other length, and it MUST NOT clip or pad a zone to
+    give it length *L*. An operation that produces zone form says what the
+    choice of form may depend on, as RFC 0008 rule 10 does.
 
 11. **Out of bounds.** A zone MAY extend past the ends of its contig. Elements
     for cells entirely or partly outside `[0, length)` are null, and the field
