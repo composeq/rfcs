@@ -375,7 +375,8 @@ be merged later, such as a pyramid or a zoom level, can emit all six.
     - For a sequence, a slice is a string of the same type as `sequence`, with
       one character per base, kept exactly as RFC 0002 rule 3 requires. It is
       not a signal table. Under `pad` (rule 9), each position outside the contig
-      is the character `N` instead of null.
+      is the character `N` instead of null. The limits of rule 10 apply to
+      the string as to a list, where *L* corresponds to the number of characters.
 
 12. **Orientation.** A caller MAY ask for zone-form output to be oriented by
     naming a zone attribute that holds a strand, usually `strand`. Without that
